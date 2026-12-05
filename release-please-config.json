@@ -21,7 +21,8 @@
   ],
   "packages": {
     ".": {
-      "package-name": "shoka"
+      "package-name": "shoka",
+      "initial-version": "0.1.0"
     }
   }
 }
