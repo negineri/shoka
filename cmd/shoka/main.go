@@ -22,7 +22,20 @@ import (
 	"github.com/negineri/shoka/internal/web"
 )
 
+// version はリリースビルド時に -ldflags "-X main.version=..." で埋め込む。
+var version = "dev"
+
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "-version", "--version", "version":
+			fmt.Println("shoka " + version)
+			return
+		case "-h", "-help", "--help":
+			fmt.Println("shoka " + version + ": multi-user OPDS server for e-books on SMB shares.\nConfiguration is read from environment variables; see README.md.")
+			return
+		}
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
@@ -101,7 +114,7 @@ func run() error {
 			http.Error(w, "db unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		w.Write([]byte("ok"))
+		_, _ = w.Write([]byte("ok"))
 	})
 	(&opds.Handler{Lib: lib, BaseURL: cfg.BaseURL.String(), Title: "Shoka", Logger: logger}).Register(mux, basic.Wrap)
 	webHandler := &web.Handler{Auth: authStore, Lib: lib, Sessions: sessions, OIDC: oidcHandler,
@@ -136,7 +149,7 @@ func run() error {
 
 	errc := make(chan error, 1)
 	go func() {
-		logger.Info("listening", "addr", cfg.ListenAddr, "base_url", cfg.BaseURL.String())
+		logger.Info("listening", "version", version, "addr", cfg.ListenAddr, "base_url", cfg.BaseURL.String())
 		errc <- srv.ListenAndServe()
 	}()
 	select {
