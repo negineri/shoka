@@ -11,7 +11,7 @@
     {{range .Data.Sources}}
       <tr>
         <td><a href="/settings/sources/{{.ID}}">{{.Name}}</a>{{if not .Enabled}} <span class="muted">(無効)</span>{{end}}</td>
-        <td><code>\\{{.Host}}\{{.Share}}{{if .BasePath}}\{{.BasePath}}{{end}}</code></td>
+        <td><code>smb://{{.Host}}/{{.Share}}{{if .BasePath}}/{{.BasePath}}{{end}}</code></td>
         <td>{{.BookCount}}</td>
         <td>
           {{if index $.Data.Scanning .ID}}スキャン中…

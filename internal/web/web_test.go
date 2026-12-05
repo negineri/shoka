@@ -211,3 +211,34 @@ func TestSourceLifecycle(t *testing.T) {
 		t.Errorf("delete: %d", code)
 	}
 }
+
+func TestSourcesLocationFormat(t *testing.T) {
+	ctx := context.Background()
+	fx := setup(t)
+	if _, err := fx.lib.CreateSource(ctx, &library.Source{
+		UserID: fx.user.ID, Name: "Root", Host: "nas.example.com", Port: 445, Share: "books", SMBUser: "u", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.lib.CreateSource(ctx, &library.Source{
+		UserID: fx.user.ID, Name: "Nested", Host: "nas.example.com", Port: 445, Share: "books", BasePath: "vera/epub", SMBUser: "u", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := fx.get(t, "/settings/sources")
+	if code != 200 {
+		t.Fatalf("GET /settings/sources: %d", code)
+	}
+	for _, want := range []string{
+		"<code>smb://nas.example.com/books</code>",
+		"<code>smb://nas.example.com/books/vera/epub</code>",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("sources page missing %s", want)
+		}
+	}
+	if strings.Contains(body, `\\nas.example.com`) {
+		t.Error("sources page still contains UNC backslash path")
+	}
+}
