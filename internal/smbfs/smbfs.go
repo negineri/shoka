@@ -186,7 +186,14 @@ func (s *smbFS) Open(rel string) (File, error) {
 }
 
 func (s *smbFS) Close() error {
-	return errors.Join(s.share.Umount(), s.sess.Logoff(), s.conn.Close())
+	umountErr := s.share.Umount()
+	logoffErr := s.sess.Logoff()
+	// go-smb2 の Logoff は TCP 接続も閉じるため、その後の Close は net.ErrClosed を返す。
+	connErr := s.conn.Close()
+	if errors.Is(connErr, net.ErrClosed) {
+		connErr = nil
+	}
+	return errors.Join(umountErr, logoffErr, connErr)
 }
 
 // LocalFS はローカルディレクトリを FS として扱う (テスト・開発用)。
