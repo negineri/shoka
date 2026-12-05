@@ -82,7 +82,21 @@ go run ./cmd/shoka
 
 ```bash
 go test ./...
+golangci-lint run ./...
 ```
+
+## CI / リリース
+
+| ワークフロー | 内容 |
+| --- | --- |
+| `ci.yml` | lint (golangci-lint, `go mod tidy` 差分, govulncheck)、テスト (`-race`)、コンテナイメージのビルドと起動確認 |
+| `release-please.yml` | main への push で Release PR (CHANGELOG とバージョン) を作成・更新。マージされると `vX.Y.Z` タグと Draft Release を作成 |
+| `release.yml` | タグ push で CI を再実行し、静的バイナリ (linux amd64 / arm64) と `ghcr.io/negineri/shoka` のマルチアーキテクチャイメージを公開して Release を公開 |
+| `renovate.yml` | 依存 (Go モジュール、GitHub Actions、Dockerfile、Go ツールチェーン) の自動更新 |
+
+コミットメッセージは [Conventional Commits](https://www.conventionalcommits.org/) に従います (`feat:` でマイナー、`fix:` でパッチ、1.0 未満の破壊的変更はマイナー)。
+
+`release-please.yml` と `renovate.yml` は GitHub App のトークンを使います。リポジトリの Environment `renovate` に `RENOVATE_APP_CLIENT_ID` と `RENOVATE_APP_PRIVATE_KEY` を設定してください。
 
 ## 既知の制約
 
