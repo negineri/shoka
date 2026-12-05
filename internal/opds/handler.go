@@ -316,7 +316,7 @@ func (h *Handler) cover(thumb bool) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
-		f, err := os.Open(p)
+		f, err := os.Open(p) //nolint:gosec // Covers.Path は UUID 形式の ID のみ受け付ける
 		if err != nil {
 			http.NotFound(w, r)
 			return

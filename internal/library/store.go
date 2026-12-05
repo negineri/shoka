@@ -426,7 +426,8 @@ func (st *Store) ListBooks(ctx context.Context, userID int64, f BookFilter, orde
 	default:
 		orderBy = "b.sort_title, b.id"
 	}
-	rows, err := st.db.QueryContext(ctx, `SELECT `+bookCols+from+` ORDER BY `+orderBy+` LIMIT ? OFFSET ?`,
+	// where / orderBy は固定文字列とプレースホルダのみから組み立てている。
+	rows, err := st.db.QueryContext(ctx, `SELECT `+bookCols+from+` ORDER BY `+orderBy+` LIMIT ? OFFSET ?`, //nolint:gosec // 上記の通り
 		append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, err
@@ -462,23 +463,21 @@ func (st *Store) loadRefs(ctx context.Context, books []*Book) error {
 		args[i] = b.ID
 	}
 	in := strings.Join(ph, ",")
-	rows, err := st.db.QueryContext(ctx, `SELECT ba.book_id, a.id, a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-		WHERE ba.book_id IN (`+in+`) ORDER BY ba.position`, args...)
-	if err != nil {
+	// in はプレースホルダ (?) の列のみ。
+	if err := st.queryRefs(ctx, `SELECT ba.book_id, a.id, a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+		WHERE ba.book_id IN (`+in+`) ORDER BY ba.position`, args, func(bid string, r Ref) {
+		byID[bid].Authors = append(byID[bid].Authors, r)
+	}); err != nil {
 		return err
 	}
-	for rows.Next() {
-		var bid string
-		var r Ref
-		if err := rows.Scan(&bid, &r.ID, &r.Name); err != nil {
-			rows.Close()
-			return err
-		}
-		byID[bid].Authors = append(byID[bid].Authors, r)
-	}
-	rows.Close()
-	rows, err = st.db.QueryContext(ctx, `SELECT bt.book_id, t.id, t.name FROM book_tags bt JOIN tags t ON t.id = bt.tag_id
-		WHERE bt.book_id IN (`+in+`) ORDER BY t.name`, args...)
+	return st.queryRefs(ctx, `SELECT bt.book_id, t.id, t.name FROM book_tags bt JOIN tags t ON t.id = bt.tag_id
+		WHERE bt.book_id IN (`+in+`) ORDER BY t.name`, args, func(bid string, r Ref) {
+		byID[bid].Tags = append(byID[bid].Tags, r)
+	})
+}
+
+func (st *Store) queryRefs(ctx context.Context, query string, args []any, fn func(bookID string, r Ref)) error {
+	rows, err := st.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -489,7 +488,7 @@ func (st *Store) loadRefs(ctx context.Context, books []*Book) error {
 		if err := rows.Scan(&bid, &r.ID, &r.Name); err != nil {
 			return err
 		}
-		byID[bid].Tags = append(byID[bid].Tags, r)
+		fn(bid, r)
 	}
 	return rows.Err()
 }

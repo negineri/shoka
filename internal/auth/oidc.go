@@ -101,7 +101,7 @@ func (o *OIDC) Login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: flowCookieName, Value: base64.RawURLEncoding.EncodeToString(sealed),
+	http.SetCookie(w, &http.Cookie{Name: flowCookieName, Value: base64.RawURLEncoding.EncodeToString(sealed), //nolint:gosec // Secure は BASE_URL の scheme に従う
 		Path: "/auth/", HttpOnly: true, Secure: o.Sessions.Secure, SameSite: http.SameSiteLaxMode, MaxAge: 600})
 	http.Redirect(w, r, oc.AuthCodeURL(st.State, oidc.Nonce(st.Nonce), oauth2.S256ChallengeOption(st.Verifier)), http.StatusFound)
 }
@@ -186,7 +186,8 @@ func (o *OIDC) Callback(w http.ResponseWriter, r *http.Request) {
 		o.Logger.Warn("oidc callback failed", "reason", msg, "err", err)
 		http.Error(w, msg, status)
 	}
-	http.SetCookie(w, &http.Cookie{Name: flowCookieName, Path: "/auth/", MaxAge: -1, HttpOnly: true, Secure: o.Sessions.Secure})
+	http.SetCookie(w, &http.Cookie{Name: flowCookieName, Path: "/auth/", MaxAge: -1, HttpOnly: true, //nolint:gosec // Secure は BASE_URL の scheme に従う
+		Secure: o.Sessions.Secure, SameSite: http.SameSiteLaxMode})
 
 	if e := r.URL.Query().Get("error"); e != "" {
 		fail(http.StatusUnauthorized, "login was cancelled or denied", errors.New(e))
@@ -274,7 +275,9 @@ func (o *OIDC) Callback(w http.ResponseWriter, r *http.Request) {
 // Logout はセッションを破棄する (POST、CSRF 検証済みであること)。
 func (o *OIDC) Logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(SessionCookieName); err == nil {
-		o.Store.DeleteSession(r.Context(), c.Value)
+		if err := o.Store.DeleteSession(r.Context(), c.Value); err != nil {
+			o.Logger.Warn("delete session", "err", err)
+		}
 	}
 	o.Sessions.ClearCookie(w)
 	http.Redirect(w, r, "/login/done", http.StatusSeeOther)

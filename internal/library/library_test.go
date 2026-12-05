@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -151,7 +152,7 @@ func TestScanLifecycle(t *testing.T) {
 	if _, n, _ := e.svc.ListBooks(ctx, 2, BookFilter{}, OrderTitle, 50, 0); n != 0 {
 		t.Errorf("user 2 sees %d books", n)
 	}
-	if _, err := e.svc.GetBook(ctx, 2, books[0].ID); err != ErrNotFound {
+	if _, err := e.svc.GetBook(ctx, 2, books[0].ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("GetBook by other user: %v", err)
 	}
 
@@ -203,14 +204,14 @@ func TestSourceIsolation(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
 	src := e.addSource(t, 1, t.TempDir())
-	if _, err := e.svc.GetSource(ctx, 2, src.ID); err != ErrNotFound {
+	if _, err := e.svc.GetSource(ctx, 2, src.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("GetSource by other user: %v", err)
 	}
-	if err := e.svc.DeleteSourceAndCovers(ctx, 2, src.ID); err != ErrNotFound {
+	if err := e.svc.DeleteSourceAndCovers(ctx, 2, src.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("DeleteSource by other user: %v", err)
 	}
 	src.UserID = 2
-	if err := e.svc.UpdateSource(ctx, src); err != ErrNotFound {
+	if err := e.svc.UpdateSource(ctx, src); !errors.Is(err, ErrNotFound) {
 		t.Errorf("UpdateSource by other user: %v", err)
 	}
 	cfg, err := e.svc.SMBConfig(src)

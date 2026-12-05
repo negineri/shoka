@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -63,23 +64,23 @@ func TestAppPasswords(t *testing.T) {
 	if err != nil || got.ID != u.ID {
 		t.Fatalf("Verify = %+v, %v", got, err)
 	}
-	if _, err := s.VerifyAppPassword(ctx, "bob", pw); err != ErrInvalidCredentials {
+	if _, err := s.VerifyAppPassword(ctx, "bob", pw); !errors.Is(err, ErrInvalidCredentials) {
 		t.Errorf("verify with other username: %v", err)
 	}
-	if _, err := s.VerifyAppPassword(ctx, "alice", "wrong"); err != ErrInvalidCredentials {
+	if _, err := s.VerifyAppPassword(ctx, "alice", "wrong"); !errors.Is(err, ErrInvalidCredentials) {
 		t.Errorf("verify wrong: %v", err)
 	}
 	list, _ := s.ListAppPasswords(ctx, u.ID)
 	if len(list) != 1 || list[0].Name != "iPad" || list[0].LastUsedAt == nil {
 		t.Fatalf("list = %+v", list)
 	}
-	if err := s.RevokeAppPassword(ctx, other.ID, list[0].ID); err != ErrNotFound {
+	if err := s.RevokeAppPassword(ctx, other.ID, list[0].ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("revoke by other user: %v", err)
 	}
 	if err := s.RevokeAppPassword(ctx, u.ID, list[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.VerifyAppPassword(ctx, "alice", pw); err != ErrInvalidCredentials {
+	if _, err := s.VerifyAppPassword(ctx, "alice", pw); !errors.Is(err, ErrInvalidCredentials) {
 		t.Errorf("verify revoked: %v", err)
 	}
 }
@@ -97,7 +98,7 @@ func TestSessions(t *testing.T) {
 		t.Fatalf("GetSession = %+v, %v", sess, err)
 	}
 	s.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
-	if _, err := s.GetSession(ctx, tok); err != ErrNotFound {
+	if _, err := s.GetSession(ctx, tok); !errors.Is(err, ErrNotFound) {
 		t.Errorf("expired session: %v", err)
 	}
 	s.PurgeExpiredSessions(ctx)

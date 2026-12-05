@@ -21,8 +21,8 @@ import (
 	"github.com/negineri/shoka/internal/crypto"
 )
 
-// fakeIdP は最小限の OIDC プロバイダ。認可エンドポイントはテストが直接 URL を解析して代替する。
-type fakeIdP struct {
+// fakeIDP は最小限の OIDC プロバイダ。認可エンドポイントはテストが直接 URL を解析して代替する。
+type fakeIDP struct {
 	srv    *httptest.Server
 	key    *rsa.PrivateKey
 	mu     sync.Mutex
@@ -34,10 +34,10 @@ type codeInfo struct {
 	nonce, challenge string
 }
 
-func newFakeIdP(t *testing.T) *fakeIdP {
+func newFakeIDP(t *testing.T) *fakeIDP {
 	t.Helper()
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
-	f := &fakeIdP{key: key, codes: map[string]codeInfo{}}
+	f := &fakeIDP{key: key, codes: map[string]codeInfo{}}
 	mux := http.NewServeMux()
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
@@ -73,7 +73,7 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 	return f
 }
 
-func (f *fakeIdP) sign(t *testing.T, claims map[string]any) string {
+func (f *fakeIDP) sign(t *testing.T, claims map[string]any) string {
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: f.key}, (&jose.SignerOptions{}).WithHeader("kid", "k1"))
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +88,7 @@ func (f *fakeIdP) sign(t *testing.T, claims map[string]any) string {
 }
 
 func TestOIDCFlow(t *testing.T) {
-	idp := newFakeIdP(t)
+	idp := newFakeIDP(t)
 	store := newStore(t)
 	box, _ := crypto.New(bytes.Repeat([]byte{9}, 32))
 	sessions := &Sessions{Store: store, TTL: time.Hour}

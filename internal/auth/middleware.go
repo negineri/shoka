@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -132,7 +133,7 @@ func (b *BasicAuth) Wrap(next http.Handler) http.Handler {
 		}
 		u, err := b.Store.VerifyAppPassword(r.Context(), user, pass)
 		if err != nil {
-			if err != ErrInvalidCredentials && b.Logger != nil {
+			if !errors.Is(err, ErrInvalidCredentials) && b.Logger != nil {
 				b.Logger.Error("verify app password", "err", err)
 			}
 			b.Limiter.Fail(ip)
@@ -159,14 +160,15 @@ type Sessions struct {
 }
 
 // SetCookie はセッション Cookie を設定する。
+// Secure は BASE_URL が https の場合に付与する (ローカル開発の http を許容するため)。
 func (s *Sessions) SetCookie(w http.ResponseWriter, token string) {
-	http.SetCookie(w, &http.Cookie{Name: SessionCookieName, Value: token, Path: "/", HttpOnly: true,
+	http.SetCookie(w, &http.Cookie{Name: SessionCookieName, Value: token, //nolint:gosec // Secure は BASE_URL の scheme に従う Path: "/", HttpOnly: true,
 		Secure: s.Secure, SameSite: http.SameSiteLaxMode, MaxAge: int(s.TTL.Seconds())})
 }
 
 // ClearCookie はセッション Cookie を削除する。
 func (s *Sessions) ClearCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: SessionCookieName, Value: "", Path: "/", HttpOnly: true,
+	http.SetCookie(w, &http.Cookie{Name: SessionCookieName, Value: "", //nolint:gosec // Secure は BASE_URL の scheme に従う Path: "/", HttpOnly: true,
 		Secure: s.Secure, SameSite: http.SameSiteLaxMode, MaxAge: -1})
 }
 

@@ -220,7 +220,8 @@ func (s *Store) VerifyAppPassword(ctx context.Context, username, password string
 	// 書き込み頻度を抑えるため、最終使用日時は 5 分以上経過した場合のみ更新する。
 	now := s.now().Unix()
 	if !last.Valid || now-last.Int64 > 300 {
-		s.db.ExecContext(ctx, `UPDATE app_passwords SET last_used_at = ? WHERE id = ?`, now, pwID)
+		// 失敗しても認証自体は成功として扱う。
+		_, _ = s.db.ExecContext(ctx, `UPDATE app_passwords SET last_used_at = ? WHERE id = ?`, now, pwID)
 	}
 	return &u, nil
 }
