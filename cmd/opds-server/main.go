@@ -1,0 +1,173 @@
+// Command opds-server は SMB 上の電子書籍をユーザー毎に OPDS で配信するサーバー。
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/negineri/opds-server/internal/auth"
+	"github.com/negineri/opds-server/internal/config"
+	"github.com/negineri/opds-server/internal/crypto"
+	"github.com/negineri/opds-server/internal/db"
+	"github.com/negineri/opds-server/internal/library"
+	"github.com/negineri/opds-server/internal/opds"
+	"github.com/negineri/opds-server/internal/web"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(cfg.LogLevel)); err != nil {
+		return fmt.Errorf("LOG_LEVEL: %w", err)
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	slog.SetDefault(logger)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
+		return err
+	}
+	database, err := db.Open(ctx, filepath.Join(cfg.DataDir, "opds.db"))
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer database.Close()
+
+	box, err := crypto.New(cfg.SecretKey)
+	if err != nil {
+		return err
+	}
+	authStore := auth.NewStore(database)
+	lib, err := library.NewService(library.Options{
+		Store:        library.NewStore(database),
+		Box:          box,
+		DataDir:      cfg.DataDir,
+		Workers:      cfg.ScanWorkers,
+		AllowedHosts: cfg.SMBAllowedHosts,
+		Logger:       logger,
+	})
+	if err != nil {
+		return err
+	}
+
+	sessions := &auth.Sessions{Store: authStore, Secure: cfg.SecureCookies(), TTL: cfg.SessionTTL}
+	oidcHandler := &auth.OIDC{
+		Config: auth.OIDCConfig{
+			Issuer:        cfg.OIDCIssuer,
+			ClientID:      cfg.OIDCClientID,
+			ClientSecret:  cfg.OIDCClientSecret,
+			RedirectURL:   cfg.URL("/auth/callback"),
+			Scopes:        cfg.OIDCScopes,
+			AllowedEmails: cfg.AllowedEmails,
+			AllowedGroups: cfg.AllowedGroups,
+			GroupsClaim:   cfg.GroupsClaim,
+		},
+		Store:    authStore,
+		Sessions: sessions,
+		Box:      box,
+		Logger:   logger,
+	}
+	basic := &auth.BasicAuth{
+		Store:      authStore,
+		Limiter:    auth.NewRateLimiter(20, 10*time.Minute),
+		TrustProxy: cfg.TrustProxyHeaders,
+		Realm:      "OPDS",
+		Logger:     logger,
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if err := database.PingContext(r.Context()); err != nil {
+			http.Error(w, "db unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Write([]byte("ok"))
+	})
+	(&opds.Handler{Lib: lib, BaseURL: cfg.BaseURL.String(), Title: "OPDS Server", Logger: logger}).Register(mux, basic.Wrap)
+	webHandler := &web.Handler{Auth: authStore, Lib: lib, Sessions: sessions, OIDC: oidcHandler,
+		BaseURL: cfg.BaseURL.String(), Logger: logger}
+	if err := webHandler.Register(mux); err != nil {
+		return err
+	}
+
+	srv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           web.SecurityHeaders(accessLog(logger, mux)),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// 大きなファイルのダウンロードがあるため WriteTimeout は設定しない。
+	}
+
+	go lib.Run(ctx, cfg.ScanInterval)
+	go func() {
+		t := time.NewTicker(time.Hour)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if err := authStore.PurgeExpiredSessions(ctx); err != nil {
+					logger.Warn("purge sessions", "err", err)
+				}
+			}
+		}
+	}()
+
+	errc := make(chan error, 1)
+	go func() {
+		logger.Info("listening", "addr", cfg.ListenAddr, "base_url", cfg.BaseURL.String())
+		errc <- srv.ListenAndServe()
+	}()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+	case <-ctx.Done():
+		logger.Info("shutting down")
+		sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return srv.Shutdown(sctx)
+	}
+	return nil
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func accessLog(logger *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		logger.Debug("request", "method", r.Method, "path", r.URL.Path, "status", rec.status, "elapsed", time.Since(start))
+	})
+}

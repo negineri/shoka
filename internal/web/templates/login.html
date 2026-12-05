@@ -1,0 +1,9 @@
+{{define "title"}}ログイン - OPDS Server{{end}}
+{{define "content"}}
+<section class="card">
+  <h1>OPDS Server</h1>
+  {{if .Data}}<p>ログアウトしました。</p>{{end}}
+  <p>アプリパスワードの発行やライブラリの設定にはログインが必要です。</p>
+  <p><a class="button" href="/auth/login">シングルサインオンでログイン</a></p>
+</section>
+{{end}}

@@ -1,0 +1,40 @@
+{{define "title"}}ソースの設定 - OPDS Server{{end}}
+{{define "content"}}
+{{$f := .Data.Form}}
+<section class="card">
+  <h1>{{if .Data.ID}}ソースの編集{{else}}ソースの追加{{end}}</h1>
+  <form method="post" action="{{if .Data.ID}}/settings/sources/{{.Data.ID}}{{else}}/settings/sources{{end}}" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>表示名 <input type="text" name="name" value="{{$f.Name}}" maxlength="64" required></label>
+    <div class="row">
+      <label class="grow">SMB サーバー (ホスト名または IP) <input type="text" name="host" value="{{$f.Host}}" required></label>
+      <label>ポート <input type="number" name="port" value="{{$f.Port}}" min="1" max="65535" required></label>
+    </div>
+    <label>共有名 <input type="text" name="share" value="{{$f.Share}}" placeholder="例: books" required></label>
+    <label>共有内のフォルダ (空欄で共有のルート) <input type="text" name="base_path" value="{{$f.BasePath}}" placeholder="例: ebooks/comics"></label>
+    <div class="row">
+      <label class="grow">ユーザー名 <input type="text" name="smb_user" value="{{$f.SMBUser}}" autocomplete="off" required></label>
+      <label>ドメイン (任意) <input type="text" name="smb_domain" value="{{$f.SMBDomain}}" autocomplete="off"></label>
+    </div>
+    <label>パスワード{{if .Data.ID}} (変更しない場合は空欄){{end}}
+      <input type="password" name="password" autocomplete="new-password" {{if not .Data.ID}}required{{end}}></label>
+    <label class="check"><input type="checkbox" name="enabled" value="1" {{if $f.Enabled}}checked{{end}}> 定期スキャンを有効にする</label>
+    <label class="check"><input type="checkbox" name="skip_test" value="1"> 接続テストを省略して保存する</label>
+    <p class="muted">パスワードはサーバー上で暗号化して保存され、画面には再表示されません。読み取り専用の SMB アカウントの利用をおすすめします。</p>
+    <div class="row">
+      <button type="submit">保存</button>
+      <a href="/settings/sources">キャンセル</a>
+    </div>
+  </form>
+</section>
+{{if .Data.ID}}
+<section class="card">
+  <h2>ソースの削除</h2>
+  <p>このソースから登録された書籍もカタログから削除されます (SMB 上のファイルは削除されません)。</p>
+  <form method="post" action="/settings/sources/{{.Data.ID}}/delete" class="confirm" data-confirm="このソースを削除しますか？">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit" class="danger">削除</button>
+  </form>
+</section>
+{{end}}
+{{end}}

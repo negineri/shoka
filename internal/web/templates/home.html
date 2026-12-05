@@ -1,0 +1,21 @@
+{{define "title"}}ホーム - OPDS Server{{end}}
+{{define "content"}}
+<section class="card">
+  <h1>ようこそ、{{if .User.DisplayName}}{{.User.DisplayName}}{{else}}{{.User.OPDSUsername}}{{end}} さん</h1>
+  <h2>ComicShare への登録方法</h2>
+  <ol>
+    <li><a href="/settings/sources">ライブラリ</a>で、電子書籍を保存している SMB 共有を登録します。</li>
+    <li><a href="/settings/app-passwords">アプリパスワード</a>を発行します。</li>
+    <li>ComicShare で「OPDS」サーバーを追加し、次の情報を入力します。</li>
+  </ol>
+  <dl class="kv">
+    <dt>URL</dt><dd><code>{{.Data.OPDSURL}}</code> <button type="button" class="copy" data-copy="{{.Data.OPDSURL}}">コピー</button></dd>
+    <dt>ユーザー名</dt><dd><code>{{.User.OPDSUsername}}</code> <button type="button" class="copy" data-copy="{{.User.OPDSUsername}}">コピー</button></dd>
+    <dt>パスワード</dt><dd>発行したアプリパスワード</dd>
+  </dl>
+</section>
+<section class="card">
+  <h2>ライブラリの状態</h2>
+  <p>登録済みのソース: {{len .Data.Sources}} 件 / 書籍: {{.Data.BookCount}} 冊</p>
+</section>
+{{end}}

@@ -1,0 +1,35 @@
+{{define "title"}}ライブラリ - OPDS Server{{end}}
+{{define "content"}}
+<section class="card">
+  <h1>ライブラリ</h1>
+  <p>電子書籍 (EPUB / PDF) を保存している SMB 共有を登録します。サブフォルダも含めて自動で検出し、メタデータ (著者・シリーズ・タグ) で分類して配信します。</p>
+  <p><a class="button" href="/settings/sources/new">ソースを追加</a></p>
+  {{if .Data.Sources}}
+  <table>
+    <thead><tr><th>名前</th><th>場所</th><th>書籍</th><th>最終スキャン</th><th></th></tr></thead>
+    <tbody>
+    {{range .Data.Sources}}
+      <tr>
+        <td><a href="/settings/sources/{{.ID}}">{{.Name}}</a>{{if not .Enabled}} <span class="muted">(無効)</span>{{end}}</td>
+        <td><code>\\{{.Host}}\{{.Share}}{{if .BasePath}}\{{.BasePath}}{{end}}</code></td>
+        <td>{{.BookCount}}</td>
+        <td>
+          {{if index $.Data.Scanning .ID}}スキャン中…
+          {{else if .LastScanAt}}{{fmtTime .LastScanAt}}<br><span class="{{if eq .LastScanStatus "error"}}error-text{{else}}muted{{end}}">{{.LastScanStatus}}{{with .LastError}}: {{.}}{{end}}</span>
+          {{else}}未実行{{end}}
+        </td>
+        <td>
+          <form method="post" action="/settings/sources/{{.ID}}/scan" class="inline">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button type="submit">再スキャン</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <p>ソースが登録されていません。</p>
+  {{end}}
+</section>
+{{end}}

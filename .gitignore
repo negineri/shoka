@@ -1,0 +1,5 @@
+/data/
+/opds-server
+*.db
+*.db-*
+.env

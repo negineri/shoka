@@ -1,0 +1,155 @@
+// Package config は環境変数からサーバー設定を読み込む。
+package config
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config はサーバー全体の設定。
+type Config struct {
+	ListenAddr        string
+	BaseURL           *url.URL
+	DataDir           string
+	SecretKey         []byte
+	OIDCIssuer        string
+	OIDCClientID      string
+	OIDCClientSecret  string
+	OIDCScopes        []string
+	AllowedEmails     []string
+	AllowedGroups     []string
+	GroupsClaim       string
+	ScanInterval      time.Duration
+	ScanWorkers       int
+	TrustProxyHeaders bool
+	SMBAllowedHosts   []string
+	LogLevel          string
+	SessionTTL        time.Duration
+}
+
+// Load は環境変数から設定を読み込み、検証する。
+func Load() (*Config, error) {
+	return load(os.Getenv)
+}
+
+func load(getenv func(string) string) (*Config, error) {
+	c := &Config{
+		ListenAddr:       withDefault(getenv("LISTEN_ADDR"), ":8080"),
+		DataDir:          withDefault(getenv("DATA_DIR"), "./data"),
+		OIDCIssuer:       getenv("OIDC_ISSUER"),
+		OIDCClientID:     getenv("OIDC_CLIENT_ID"),
+		OIDCClientSecret: getenv("OIDC_CLIENT_SECRET"),
+		OIDCScopes:       splitList(withDefault(getenv("OIDC_SCOPES"), "openid,profile,email")),
+		AllowedEmails:    splitList(getenv("ALLOWED_EMAILS")),
+		AllowedGroups:    splitList(getenv("ALLOWED_GROUPS")),
+		GroupsClaim:      withDefault(getenv("GROUPS_CLAIM"), "groups"),
+		SMBAllowedHosts:  splitList(getenv("SMB_ALLOWED_HOSTS")),
+		LogLevel:         withDefault(getenv("LOG_LEVEL"), "info"),
+	}
+	var errs []error
+
+	base := getenv("BASE_URL")
+	if base == "" {
+		errs = append(errs, errors.New("BASE_URL is required"))
+	} else {
+		u, err := url.Parse(strings.TrimRight(base, "/"))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			errs = append(errs, fmt.Errorf("BASE_URL is invalid: %q", base))
+		} else {
+			c.BaseURL = u
+		}
+	}
+
+	key := getenv("SECRET_KEY")
+	if key == "" {
+		errs = append(errs, errors.New("SECRET_KEY is required (32 bytes, base64)"))
+	} else {
+		b, err := base64.StdEncoding.DecodeString(key)
+		if err != nil || len(b) != 32 {
+			errs = append(errs, errors.New("SECRET_KEY must be 32 bytes encoded in base64 (e.g. `openssl rand -base64 32`)"))
+		} else {
+			c.SecretKey = b
+		}
+	}
+
+	if c.OIDCIssuer == "" || c.OIDCClientID == "" {
+		errs = append(errs, errors.New("OIDC_ISSUER and OIDC_CLIENT_ID are required"))
+	}
+	if len(c.AllowedEmails) == 0 && len(c.AllowedGroups) == 0 {
+		errs = append(errs, errors.New("at least one of ALLOWED_EMAILS or ALLOWED_GROUPS is required"))
+	}
+
+	var err error
+	if c.ScanInterval, err = parseDuration(getenv("SCAN_INTERVAL"), time.Hour); err != nil {
+		errs = append(errs, fmt.Errorf("SCAN_INTERVAL: %w", err))
+	}
+	if c.SessionTTL, err = parseDuration(getenv("SESSION_TTL"), 7*24*time.Hour); err != nil {
+		errs = append(errs, fmt.Errorf("SESSION_TTL: %w", err))
+	}
+	c.ScanWorkers = 4
+	if v := getenv("SCAN_WORKERS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			errs = append(errs, fmt.Errorf("SCAN_WORKERS must be a positive integer: %q", v))
+		} else {
+			c.ScanWorkers = n
+		}
+	}
+	if v := getenv("TRUST_PROXY_HEADERS"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("TRUST_PROXY_HEADERS must be a boolean: %q", v))
+		}
+		c.TrustProxyHeaders = b
+	}
+
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// SecureCookies は Cookie に Secure 属性を付けるべきかを返す。
+func (c *Config) SecureCookies() bool { return c.BaseURL.Scheme == "https" }
+
+// URL は BASE_URL を基準に絶対 URL を組み立てる。
+func (c *Config) URL(path string) string {
+	return c.BaseURL.String() + path
+}
+
+func withDefault(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
+
+func splitList(v string) []string {
+	var out []string
+	for _, s := range strings.Split(v, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func parseDuration(v string, def time.Duration) (time.Duration, error) {
+	if v == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return 0, err
+	}
+	if d <= 0 {
+		return 0, errors.New("must be positive")
+	}
+	return d, nil
+}

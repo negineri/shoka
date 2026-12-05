@@ -1,0 +1,91 @@
+# opds-server
+
+SMB 共有に保存した電子書籍 (EPUB / PDF) を、ユーザー毎に OPDS 1.2 カタログとして配信するサーバーです。iOS の ComicShare での利用を想定しています。
+
+- ユーザー認証は OIDC。OPDS クライアント用には、ブラウザで発行する「アプリパスワード」による Basic 認証を使います。
+- 各ユーザーが自分の SMB 共有 (接続情報もユーザー毎) を Web 画面から登録します。ライブラリはユーザー間で完全に分離されます。
+- 登録した共有を再帰的にスキャンし、EPUB / PDF のメタデータ (タイトル・著者・シリーズ・タグ) と表紙を抽出します。
+- カタログはフォルダ構造ではなく、メタデータ (最近追加 / すべて / 著者 / シリーズ / タグ / 検索) で分類します。
+
+## 構成
+
+| パス | 内容 |
+| --- | --- |
+| `/` , `/settings/...` | 管理画面 (OIDC ログイン必須) |
+| `/auth/login`, `/auth/callback` | OIDC ログイン |
+| `/opds` | OPDS カタログ (Basic 認証: OPDS ユーザー名 + アプリパスワード) |
+| `/healthz` | ヘルスチェック |
+
+データは `DATA_DIR` 配下に保存されます。
+
+- `opds.db`: SQLite (ユーザー、セッション、アプリパスワードのハッシュ、ソース設定、書籍メタデータ)
+- `covers/<user_id>/`: 表紙とサムネイルのキャッシュ
+
+## 設定 (環境変数)
+
+| 変数 | 必須 | 既定値 | 説明 |
+| --- | --- | --- | --- |
+| `BASE_URL` | ✓ | | 外部から見た URL (例: `https://opds.example.com`)。https なら Cookie に Secure を付与 |
+| `SECRET_KEY` | ✓ | | 32 byte の base64 (`openssl rand -base64 32`)。SMB パスワードの暗号化に使用。**紛失すると登録済みソースのパスワードを再入力する必要があります** |
+| `OIDC_ISSUER` | ✓ | | OIDC Issuer URL |
+| `OIDC_CLIENT_ID` | ✓ | | クライアント ID |
+| `OIDC_CLIENT_SECRET` | | | クライアントシークレット (パブリッククライアントなら不要。PKCE は常に使用) |
+| `OIDC_SCOPES` | | `openid,profile,email` | 要求するスコープ (グループを使う場合は IdP に応じて追加) |
+| `ALLOWED_EMAILS` | ※ | | 利用を許可するメールアドレス (カンマ区切り)。`email_verified=false` のものは拒否 |
+| `ALLOWED_GROUPS` | ※ | | 利用を許可するグループ (カンマ区切り) |
+| `GROUPS_CLAIM` | | `groups` | グループのクレーム名 |
+| `SMB_ALLOWED_HOSTS` | | (制限なし) | ユーザーが登録できる SMB ホストの許可リスト。設定を強く推奨 |
+| `LISTEN_ADDR` | | `:8080` | 待ち受けアドレス |
+| `DATA_DIR` | | `./data` | データディレクトリ |
+| `SCAN_INTERVAL` | | `1h` | 定期スキャンの間隔 |
+| `SCAN_WORKERS` | | `4` | メタデータ抽出の同時実行数 |
+| `SESSION_TTL` | | `168h` | ブラウザセッションの有効期間 |
+| `TRUST_PROXY_HEADERS` | | `false` | `X-Forwarded-For` をレートリミットのクライアント IP 判定に使う |
+| `LOG_LEVEL` | | `info` | `debug` でアクセスログを出力 |
+
+※ `ALLOWED_EMAILS` と `ALLOWED_GROUPS` のどちらかは必須です。
+
+IdP 側ではリダイレクト URI に `${BASE_URL}/auth/callback` を登録してください。
+
+## 起動
+
+```bash
+docker compose -f compose.example.yaml up -d --build
+```
+
+PDF のメタデータ抽出と表紙生成に poppler-utils (`pdfinfo`, `pdftoppm`) を使います。Docker イメージには同梱済みです。ローカルで直接動かす場合はインストールしてください。
+
+```bash
+go run ./cmd/opds-server
+```
+
+## 使い方
+
+1. ブラウザで `BASE_URL` を開き、OIDC でログインします。
+2. 「ライブラリ」で SMB 共有を登録します (サーバー、共有名、共有内のフォルダ、ユーザー名、パスワード)。保存時に接続テストを行い、成功するとバックグラウンドでスキャンが始まります。
+3. 「アプリパスワード」で端末用のパスワードを発行します (表示は発行時の 1 回のみ)。
+4. ComicShare で OPDS サーバーを追加し、URL `${BASE_URL}/opds`、ユーザー名 (画面に表示される OPDS ユーザー名)、アプリパスワードを入力します。
+
+## メタデータ
+
+- **EPUB**: OPF の `dc:title` / `dc:creator` (著者のみ、`file-as` を並べ替えに使用) / `dc:subject` (タグ) / `dc:publisher` / `dc:date` / `dc:language` / `dc:description`。シリーズは EPUB3 の `belongs-to-collection` または Calibre の `calibre:series`。表紙は `cover-image` → `<meta name="cover">` → 名前に cover を含む画像 → 先頭の画像の順に探します。
+- **PDF**: 文書情報辞書の Title / Author (`;` `、` 区切り) / Keywords (タグ) / Subject。PDF はメタデータが空のことが多く、その場合はファイル名をタイトルとし、著者・タグなしで登録されます。表紙は 1 ページ目を画像化します。
+
+## セキュリティ上の注意
+
+- SMB パスワードは AES-256-GCM で暗号化して保存します (鍵は `SECRET_KEY`)。読み取り専用の SMB アカウントを使ってください。
+- アプリパスワードは 160bit の乱数で、DB には SHA-256 ハッシュのみ保存します。Basic 認証の失敗が IP 毎に 10 分間で 20 回を超えると一時的に拒否します。
+- ユーザーは任意のホストへの SMB 接続をサーバーに行わせられるため、`SMB_ALLOWED_HOSTS` で接続先を限定することを推奨します。
+- 必ず HTTPS 終端のリバースプロキシ配下で運用してください (Basic 認証のため)。
+
+## 開発
+
+```bash
+go test ./...
+```
+
+## 既知の制約
+
+- ダウンロード毎に SMB 接続を張ります (接続プールなし)。
+- ファイルを移動・リネームすると別の書籍として再登録されます (ID はパス単位)。
+- 管理画面のスキャン状況は自動更新されません (再読み込みで更新)。
