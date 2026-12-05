@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.2](https://github.com/negineri/shoka/compare/v0.1.1...v0.1.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **auth:** restore Path and HttpOnly on session cookie ([cde95fd](https://github.com/negineri/shoka/commit/cde95fd6bb72c72d8d322039902f485b1178d694))
+* **auth:** restore Path and HttpOnly on session cookie ([50690b2](https://github.com/negineri/shoka/commit/50690b2c96309e8460a89a7212744a582e8fed5a))
+
 ## [0.1.1](https://github.com/negineri/shoka/compare/v0.1.0...v0.1.1) (2026-12-05)
 
 
