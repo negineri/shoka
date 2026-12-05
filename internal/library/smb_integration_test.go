@@ -41,6 +41,14 @@ func TestSMBScanLifecycle(t *testing.T) {
 
 	e := newEnvWithDial(t, smbfs.DialSMB)
 	c := env.ConfigFor(base)
+	if err := e.svc.TestConnection(ctx, c); err != nil {
+		t.Fatalf("TestConnection: %v", err)
+	}
+	bad := c
+	bad.Password += "-wrong"
+	if err := e.svc.TestConnection(ctx, bad); err == nil {
+		t.Error("TestConnection with wrong password should fail")
+	}
 	id, err := e.svc.CreateSource(ctx, &Source{UserID: 1, Name: "smb", Host: c.Host, Port: c.Port, Share: c.Share,
 		BasePath: c.BasePath, SMBUser: c.User, Enabled: true})
 	if err != nil {
@@ -95,7 +103,9 @@ func TestSMBScanLifecycle(t *testing.T) {
 	if _, err := f.Seek(-4, io.SeekEnd); err != nil {
 		t.Errorf("Seek: %v", err)
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Errorf("OpenBook Close: %v", err)
+	}
 
 	// 他ユーザーからは開けない。
 	if _, err := e.svc.OpenBook(ctx, 2, epub); err == nil {

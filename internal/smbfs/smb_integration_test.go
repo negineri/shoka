@@ -36,7 +36,11 @@ func TestSMBWalkAndRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer fs.Close()
+	defer func() {
+		if err := fs.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
 
 	var got []string
 	sizes := map[string]int64{}
@@ -104,7 +108,11 @@ func TestSMBConcurrentReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer fs.Close()
+	defer func() {
+		if err := fs.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
 
 	var wg sync.WaitGroup
 	for i := range n {
