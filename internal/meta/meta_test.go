@@ -185,6 +185,163 @@ func TestParsePDF(t *testing.T) {
 	if b.Cover == nil {
 		t.Error("cover not rendered")
 	}
+	if b.PageCount != 1 {
+		t.Errorf("PageCount = %d, want 1", b.PageCount)
+	}
+	pageJPG, err := RenderPDFPage(context.Background(), p, 1)
+	if err != nil {
+		t.Fatalf("RenderPDFPage: %v", err)
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(pageJPG)); err != nil {
+		t.Errorf("RenderPDFPage did not return valid JPEG: %v", err)
+	}
+}
+
+// 4x4 赤単色の最小 JPEG XL バイト列。
+var testJXLBytes = []byte{
+	0xff, 0x0a, 0x18, 0x90, 0x01, 0x00, 0x13, 0x88, 0x02, 0x00, 0xc0, 0x00,
+	0xb5, 0x9f, 0x20, 0x00, 0x00, 0x15, 0x2a, 0xa3, 0x8c, 0x1b, 0xbc, 0x9c,
+	0xeb, 0xf9, 0xf2, 0x43, 0x87, 0xc5, 0xb4, 0x8d, 0xeb, 0x0c, 0x6d, 0xb5,
+	0x6d, 0x61, 0x09, 0x63, 0xb3, 0xbd, 0x30, 0x48, 0x48, 0x38, 0x83, 0x8d,
+	0x8b, 0x04, 0xdf, 0x9c, 0xa5, 0x91, 0x69, 0x06, 0x24, 0xa2, 0x92, 0x04,
+}
+
+func TestParseEPUBFixedLayoutPages(t *testing.T) {
+	opf := `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+ <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <dc:title>Fixed Manga</dc:title>
+  <meta property="rendition:layout">pre-paginated</meta>
+ </metadata>
+ <manifest>
+  <item id="p1" href="text/p1.xhtml" media-type="application/xhtml+xml"/>
+  <item id="p2" href="text/p2.xhtml" media-type="application/xhtml+xml"/>
+  <item id="p3" href="images/p3.png" media-type="image/png"/>
+  <item id="img1" href="images/p1.png" media-type="image/png" properties="cover-image"/>
+  <item id="img2" href="images/p2.jxl" media-type="image/jxl"/>
+ </manifest>
+ <spine>
+  <itemref idref="p1"/>
+  <itemref idref="p2"/>
+  <itemref idref="p3"/>
+ </spine>
+</package>`
+	p1Img := pngBytes(t, 8, 12)
+	p3Img := pngBytes(t, 6, 9)
+	r := buildEPUB(t, map[string][]byte{
+		"META-INF/container.xml": []byte(containerXML),
+		"OEBPS/content.opf":      []byte(opf),
+		"OEBPS/text/p1.xhtml":    []byte(`<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="../images/p1.png"/></body></html>`),
+		"OEBPS/text/p2.xhtml":    []byte(`<html xmlns="http://www.w3.org/1999/xhtml"><body><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image xlink:href="../images/p2.jxl"/></svg></body></html>`),
+		"OEBPS/images/p1.png":    p1Img,
+		"OEBPS/images/p2.jxl":    testJXLBytes,
+		"OEBPS/images/p3.png":    p3Img,
+	})
+	b, err := ParseEPUB(r, r.Size(), "manga.epub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.PageCount != 3 || len(b.Pages) != 3 {
+		t.Fatalf("Pages = %d (%+v), want 3", b.PageCount, b.Pages)
+	}
+	want := []Page{
+		{EntryPath: "OEBPS/images/p1.png", MediaType: "image/png"},
+		{EntryPath: "OEBPS/images/p2.jxl", MediaType: "image/jxl"},
+		{EntryPath: "OEBPS/images/p3.png", MediaType: "image/png"},
+	}
+	for i, w := range want {
+		if b.Pages[i] != w {
+			t.Errorf("page[%d] = %+v, want %+v", i, b.Pages[i], w)
+		}
+	}
+	got1, err := ExtractEPUBPage(r, r.Size(), b.Pages[1].EntryPath)
+	if err != nil || !bytes.Equal(got1, testJXLBytes) {
+		t.Errorf("ExtractEPUBPage(1) err=%v len=%d", err, len(got1))
+	}
+}
+
+func TestParseEPUBImageOnlyAndReflowable(t *testing.T) {
+	// 画像だけの EPUB (rendition:layout 指定なし) は PSE 対象になる。
+	imgOnlyOPF := `<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+ <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Images</dc:title></metadata>
+ <manifest>
+  <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+  <item id="i1" href="i1.png" media-type="image/png"/>
+ </manifest>
+ <spine><itemref idref="p1"/></spine>
+</package>`
+	r1 := buildEPUB(t, map[string][]byte{
+		"META-INF/container.xml": []byte(containerXML),
+		"OEBPS/content.opf":      []byte(imgOnlyOPF),
+		"OEBPS/p1.xhtml":         []byte(`<html><head><title>Page 1</title></head><body><div><img src="i1.png"/></div></body></html>`),
+		"OEBPS/i1.png":           pngBytes(t, 4, 4),
+	})
+	b1, err := ParseEPUB(r1, r1.Size(), "img.epub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b1.PageCount != 1 {
+		t.Errorf("image-only PageCount = %d, want 1", b1.PageCount)
+	}
+
+	// リフローの文章 EPUB は表紙や挿絵があっても PSE 対象外。
+	reflowOPF := `<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+ <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Novel</dc:title></metadata>
+ <manifest>
+  <item id="cov" href="cov.xhtml" media-type="application/xhtml+xml"/>
+  <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  <item id="i1" href="i1.png" media-type="image/png"/>
+ </manifest>
+ <spine><itemref idref="cov"/><itemref idref="ch1"/></spine>
+</package>`
+	r2 := buildEPUB(t, map[string][]byte{
+		"META-INF/container.xml": []byte(containerXML),
+		"OEBPS/content.opf":      []byte(reflowOPF),
+		"OEBPS/cov.xhtml":        []byte(`<html><body><img src="i1.png"/></body></html>`),
+		"OEBPS/ch1.xhtml":        []byte(`<html><body><p>吾輩は猫である。</p><img src="i1.png"/></body></html>`),
+		"OEBPS/i1.png":           pngBytes(t, 4, 4),
+	})
+	b2, err := ParseEPUB(r2, r2.Size(), "novel.epub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b2.PageCount != 0 || len(b2.Pages) != 0 {
+		t.Errorf("reflowable PageCount = %d, want 0", b2.PageCount)
+	}
+}
+
+func TestDetectAndConvertPage(t *testing.T) {
+	if got := DetectImageMIME(testJXLBytes, ""); got != "image/jxl" {
+		t.Errorf("DetectImageMIME(jxl) = %q", got)
+	}
+	if got := DetectImageMIME(pngBytes(t, 4, 4), ""); got != "image/png" {
+		t.Errorf("DetectImageMIME(png) = %q", got)
+	}
+	if !IsUniversalImageMIME("image/jpeg") || !IsUniversalImageMIME("image/png") || !IsUniversalImageMIME("image/gif") {
+		t.Error("universal MIME check failed")
+	}
+	if IsUniversalImageMIME("image/jxl") || IsUniversalImageMIME("image/webp") {
+		t.Error("non-universal MIME marked universal")
+	}
+
+	jpg, err := ConvertPageToJPEG(context.Background(), pngBytes(t, 6, 8), "image/png")
+	if err != nil {
+		t.Fatalf("ConvertPageToJPEG(png): %v", err)
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(jpg)); err != nil {
+		t.Errorf("converted PNG is not valid JPEG: %v", err)
+	}
+
+	if _, err := exec.LookPath("djxl"); err != nil {
+		t.Skip("libjxl-tools (djxl) not installed")
+	}
+	jxlJPG, err := ConvertPageToJPEG(context.Background(), testJXLBytes, "image/jxl")
+	if err != nil {
+		t.Fatalf("ConvertPageToJPEG(jxl): %v", err)
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(jxlJPG)); err != nil {
+		t.Errorf("converted JXL is not valid JPEG: %v", err)
+	}
 }
 
 func TestImages(t *testing.T) {

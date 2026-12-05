@@ -20,6 +20,7 @@ const (
 	RelImage       = "http://opds-spec.org/image"
 	RelThumbnail   = "http://opds-spec.org/image/thumbnail"
 	RelSortNew     = "http://opds-spec.org/sort/new"
+	RelStream      = "http://vaemendis.net/opds-pse/stream"
 )
 
 // Feed は Atom feed。
@@ -30,6 +31,7 @@ type Feed struct {
 	XmlnsOPDS    string   `xml:"xmlns:opds,attr"`
 	XmlnsOS      string   `xml:"xmlns:opensearch,attr"`
 	XmlnsThr     string   `xml:"xmlns:thr,attr"`
+	XmlnsPSE     string   `xml:"xmlns:pse,attr"`
 	ID           string   `xml:"id"`
 	Title        string   `xml:"title"`
 	Updated      string   `xml:"updated"`
@@ -49,6 +51,7 @@ func NewFeed(id, title string, updated time.Time) *Feed {
 		XmlnsOPDS: "http://opds-spec.org/2010/catalog",
 		XmlnsOS:   "http://a9.com/-/spec/opensearch/1.1/",
 		XmlnsThr:  "http://purl.org/syndication/thread/1.0",
+		XmlnsPSE:  "http://vaemendis.net/opds-pse/ns",
 		ID:        id,
 		Title:     title,
 		Updated:   updated.UTC().Format(time.RFC3339),
@@ -63,12 +66,15 @@ type Person struct {
 
 // Link は Atom link。
 type Link struct {
-	Rel    string `xml:"rel,attr,omitempty"`
-	Href   string `xml:"href,attr"`
-	Type   string `xml:"type,attr,omitempty"`
-	Title  string `xml:"title,attr,omitempty"`
-	Length int64  `xml:"length,attr,omitempty"`
-	Count  int    `xml:"thr:count,attr,omitempty"`
+	Rel             string `xml:"rel,attr,omitempty"`
+	Href            string `xml:"href,attr"`
+	Type            string `xml:"type,attr,omitempty"`
+	Title           string `xml:"title,attr,omitempty"`
+	Length          int64  `xml:"length,attr,omitempty"`
+	Count           int    `xml:"thr:count,attr,omitempty"`
+	PSECount        int    `xml:"pse:count,attr,omitempty"`
+	PSELastRead     int    `xml:"pse:lastRead,attr,omitempty"`
+	PSELastReadDate string `xml:"pse:lastReadDate,attr,omitempty"`
 }
 
 // Category は Atom category。

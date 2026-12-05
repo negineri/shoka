@@ -161,14 +161,15 @@ func (st *Store) SetScanResult(ctx context.Context, sourceID int64, status, errM
 
 // FileState はスキャン差分判定用の既存ファイル情報。
 type FileState struct {
-	ID    string
-	Size  int64
-	MTime int64
+	ID             string
+	Size           int64
+	MTime          int64
+	PageCountKnown bool
 }
 
 // FileStates はソース配下の既存書籍を rel_path → 状態 で返す。
 func (st *Store) FileStates(ctx context.Context, sourceID int64) (map[string]FileState, error) {
-	rows, err := st.db.QueryContext(ctx, `SELECT rel_path, id, size, mtime FROM books WHERE source_id = ?`, sourceID)
+	rows, err := st.db.QueryContext(ctx, `SELECT rel_path, id, size, mtime, page_count FROM books WHERE source_id = ?`, sourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -177,9 +178,11 @@ func (st *Store) FileStates(ctx context.Context, sourceID int64) (map[string]Fil
 	for rows.Next() {
 		var p string
 		var fs FileState
-		if err := rows.Scan(&p, &fs.ID, &fs.Size, &fs.MTime); err != nil {
+		var pc sql.NullInt64
+		if err := rows.Scan(&p, &fs.ID, &fs.Size, &fs.MTime, &pc); err != nil {
 			return nil, err
 		}
+		fs.PageCountKnown = pc.Valid
 		out[p] = fs
 	}
 	return out, rows.Err()
@@ -187,15 +190,17 @@ func (st *Store) FileStates(ctx context.Context, sourceID int64) (map[string]Fil
 
 // BookRecord はスキャンで得た書籍情報。
 type BookRecord struct {
-	ID       string
-	UserID   int64
-	SourceID int64
-	RelPath  string
-	MIME     string
-	Size     int64
-	MTime    int64
-	HasCover bool
-	Meta     meta.Metadata
+	ID        string
+	UserID    int64
+	SourceID  int64
+	RelPath   string
+	MIME      string
+	Size      int64
+	MTime     int64
+	HasCover  bool
+	PageCount int
+	Pages     []meta.Page
+	Meta      meta.Metadata
 }
 
 // UpsertBook は書籍を追加または更新する。
@@ -222,17 +227,27 @@ func (st *Store) UpsertBook(ctx context.Context, b *BookRecord) error {
 	m := b.Meta
 	if _, err := tx.ExecContext(ctx, `INSERT INTO books
 		(id, user_id, source_id, rel_path, mime, size, mtime, title, sort_title, language, publisher, published,
-		 description, series_id, series_index, has_cover, added_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 description, series_id, series_index, has_cover, page_count, added_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET mime = excluded.mime, size = excluded.size, mtime = excluded.mtime,
 		 title = excluded.title, sort_title = excluded.sort_title, language = excluded.language,
 		 publisher = excluded.publisher, published = excluded.published, description = excluded.description,
 		 series_id = excluded.series_id, series_index = excluded.series_index, has_cover = excluded.has_cover,
-		 updated_at = excluded.updated_at
+		 page_count = excluded.page_count, updated_at = excluded.updated_at
 		 WHERE books.user_id = excluded.user_id`,
 		b.ID, b.UserID, b.SourceID, b.RelPath, b.MIME, b.Size, b.MTime, m.Title, meta.SortKey(m.Title), m.Language,
-		m.Publisher, m.Published, m.Description, seriesID, seriesIndex, b.HasCover, now, now); err != nil {
+		m.Publisher, m.Published, m.Description, seriesID, seriesIndex, b.HasCover, b.PageCount, now, now); err != nil {
 		return fmt.Errorf("book: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM book_pages WHERE book_id = ?`, b.ID); err != nil {
+		return err
+	}
+	for i, p := range b.Pages {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO book_pages (book_id, page_num, entry_path, media_type) VALUES (?, ?, ?, ?)`,
+			b.ID, i, p.EntryPath, p.MediaType); err != nil {
+			return fmt.Errorf("page: %w", err)
+		}
 	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM book_authors WHERE book_id = ?`, b.ID); err != nil {
@@ -311,24 +326,27 @@ type Ref struct {
 
 // Book は配信用の書籍情報。
 type Book struct {
-	ID          string
-	SourceID    int64
-	RelPath     string
-	MIME        string
-	Size        int64
-	MTime       time.Time
-	Title       string
-	Language    string
-	Publisher   string
-	Published   string
-	Description string
-	Series      *Ref
-	SeriesIndex *float64
-	HasCover    bool
-	AddedAt     time.Time
-	UpdatedAt   time.Time
-	Authors     []Ref
-	Tags        []Ref
+	ID           string
+	SourceID     int64
+	RelPath      string
+	MIME         string
+	Size         int64
+	MTime        time.Time
+	Title        string
+	Language     string
+	Publisher    string
+	Published    string
+	Description  string
+	Series       *Ref
+	SeriesIndex  *float64
+	HasCover     bool
+	PageCount    int
+	LastReadPage int
+	LastReadAt   *time.Time
+	AddedAt      time.Time
+	UpdatedAt    time.Time
+	Authors      []Ref
+	Tags         []Ref
 }
 
 // Order は書籍一覧の並び順。
@@ -350,7 +368,8 @@ type BookFilter struct {
 }
 
 const bookCols = `b.id, b.source_id, b.rel_path, b.mime, b.size, b.mtime, b.title, b.language, b.publisher,
-	b.published, b.description, b.series_id, s.name, b.series_index, b.has_cover, b.added_at, b.updated_at`
+	b.published, b.description, b.series_id, s.name, b.series_index, b.has_cover,
+	COALESCE(b.page_count, 0), b.last_read_page, b.last_read_at, b.added_at, b.updated_at`
 
 func scanBook(row interface{ Scan(...any) error }) (*Book, error) {
 	var b Book
@@ -358,11 +377,17 @@ func scanBook(row interface{ Scan(...any) error }) (*Book, error) {
 	var seriesID sql.NullInt64
 	var seriesName sql.NullString
 	var seriesIndex sql.NullFloat64
+	var lastReadAt sql.NullInt64
 	if err := row.Scan(&b.ID, &b.SourceID, &b.RelPath, &b.MIME, &b.Size, &mtime, &b.Title, &b.Language, &b.Publisher,
-		&b.Published, &b.Description, &seriesID, &seriesName, &seriesIndex, &b.HasCover, &added, &updated); err != nil {
+		&b.Published, &b.Description, &seriesID, &seriesName, &seriesIndex, &b.HasCover,
+		&b.PageCount, &b.LastReadPage, &lastReadAt, &added, &updated); err != nil {
 		return nil, err
 	}
 	b.MTime, b.AddedAt, b.UpdatedAt = time.Unix(mtime, 0), time.Unix(added, 0), time.Unix(updated, 0)
+	if lastReadAt.Valid {
+		t := time.Unix(lastReadAt.Int64, 0)
+		b.LastReadAt = &t
+	}
 	if seriesID.Valid {
 		b.Series = &Ref{ID: seriesID.Int64, Name: seriesName.String}
 	}
@@ -371,6 +396,25 @@ func scanBook(row interface{ Scan(...any) error }) (*Book, error) {
 		b.SeriesIndex = &v
 	}
 	return &b, nil
+}
+
+// GetBookPage は書籍の指定ページ (0 始まり) の EPUB エントリ情報を返す。
+func (st *Store) GetBookPage(ctx context.Context, userID int64, bookID string, pageNum int) (meta.Page, error) {
+	var p meta.Page
+	err := st.db.QueryRowContext(ctx, `SELECT bp.entry_path, bp.media_type
+		FROM book_pages bp JOIN books b ON b.id = bp.book_id
+		WHERE b.user_id = ? AND bp.book_id = ? AND bp.page_num = ?`, userID, bookID, pageNum).Scan(&p.EntryPath, &p.MediaType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return meta.Page{}, ErrNotFound
+	}
+	return p, err
+}
+
+// UpdateLastRead は書籍の既読ページ (1 始まり) と日時を記録する。
+func (st *Store) UpdateLastRead(ctx context.Context, userID int64, bookID string, page int) error {
+	_, err := st.db.ExecContext(ctx, `UPDATE books SET last_read_page = ?, last_read_at = ?
+		WHERE user_id = ? AND id = ?`, page, time.Now().Unix(), userID, bookID)
+	return err
 }
 
 // GetBook はユーザーの書籍を 1 件返す。

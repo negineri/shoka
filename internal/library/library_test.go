@@ -8,9 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -229,4 +233,127 @@ func TestCheckHost(t *testing.T) {
 	if s.CheckHost("NAS.local") != nil || s.CheckHost("evil") == nil {
 		t.Error("CheckHost mismatch")
 	}
+}
+
+func TestGetPageAndPDFCache(t *testing.T) {
+	ctx := context.Background()
+	var opens atomic.Int32
+	e := newEnvWithDial(t, func(ctx context.Context, c smbfs.Config) (smbfs.FS, error) {
+		return countingFS{LocalFS: smbfs.LocalFS{Root: c.Host}, opens: &opens}, nil
+	})
+	dir := t.TempDir()
+
+	// 固定レイアウト EPUB (PNG 1 枚)
+	var epubBuf bytes.Buffer
+	zw := zip.NewWriter(&epubBuf)
+	add := func(name string, data []byte) { w, _ := zw.Create(name); w.Write(data) }
+	var pngBuf bytes.Buffer
+	png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 8, 8)))
+	add("META-INF/container.xml", []byte(`<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>`))
+	add("c.opf", []byte(`<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Comic</dc:title><meta property="rendition:layout">pre-paginated</meta></metadata>
+<manifest><item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/><item id="i1" href="i1.png" media-type="image/png"/></manifest>
+<spine><itemref idref="p1"/></spine></package>`))
+	add("p1.xhtml", []byte(`<html><body><img src="i1.png"/></body></html>`))
+	add("i1.png", pngBuf.Bytes())
+	zw.Close()
+	os.WriteFile(filepath.Join(dir, "comic.epub"), epubBuf.Bytes(), 0o644)
+
+	// 2 ページの最小 PDF
+	hasPoppler := true
+	if _, err := exec.LookPath("pdfinfo"); err != nil {
+		hasPoppler = false
+	}
+	if hasPoppler {
+		pdf := "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n" +
+			"2 0 obj<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>endobj\n" +
+			"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]>>endobj\n" +
+			"4 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]>>endobj\n" +
+			"trailer<</Root 1 0 R/Size 5>>\n%%EOF\n"
+		os.WriteFile(filepath.Join(dir, "doc.pdf"), []byte(pdf), 0o644)
+	}
+
+	src := e.addSource(t, 1, dir)
+	if _, err := e.svc.ScanSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	books, _, err := e.svc.ListBooks(ctx, 1, BookFilter{}, OrderTitle, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byTitle := map[string]*Book{}
+	for _, b := range books {
+		byTitle[b.Title] = b
+	}
+	comic := byTitle["Comic"]
+	if comic == nil || comic.PageCount != 1 {
+		t.Fatalf("comic = %+v", comic)
+	}
+	pg, err := e.svc.GetPage(ctx, 1, comic, 0, nil)
+	if err != nil || pg.ContentType != "image/png" || !bytes.Equal(pg.Data, pngBuf.Bytes()) {
+		t.Fatalf("GetPage(epub, 0) ct=%q err=%v", pg.ContentType, err)
+	}
+	if _, err := e.svc.GetPage(ctx, 1, comic, 1, nil); !errors.Is(err, ErrNotFound) {
+		t.Errorf("out of range: %v", err)
+	}
+
+	// UpdateLastRead の永続化。
+	if err := e.svc.UpdateLastRead(ctx, 1, comic.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.svc.GetBook(ctx, 1, comic.ID)
+	if err != nil || got.LastReadPage != 1 || got.LastReadAt == nil {
+		t.Errorf("last read not recorded: %+v err=%v", got, err)
+	}
+
+	// 既存行の page_count が NULL の場合は再スキャン対象になる (マイグレーション互換)。
+	if _, err := e.db.Exec(`UPDATE books SET page_count = NULL WHERE id = ?`, comic.ID); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := e.svc.ScanSource(ctx, src)
+	if err != nil || stats.Updated != 1 {
+		t.Errorf("rescan after NULL page_count: stats=%+v err=%v", stats, err)
+	}
+
+	if hasPoppler {
+		pdfBook := byTitle["doc"]
+		if pdfBook == nil || pdfBook.PageCount != 2 {
+			t.Fatalf("pdfBook = %+v", pdfBook)
+		}
+		opens.Store(0)
+		// 同時リクエストでも PDF のダウンロードは 1 回だけ。
+		var wg sync.WaitGroup
+		for p := range 2 {
+			wg.Add(1)
+			go func(page int) {
+				defer wg.Done()
+				res, err := e.svc.GetPage(ctx, 1, pdfBook, page, nil)
+				if err != nil {
+					t.Errorf("GetPage(pdf, %d): %v", page, err)
+					return
+				}
+				if res.ContentType != "image/jpeg" {
+					t.Errorf("pdf page ct = %q", res.ContentType)
+				}
+				if _, err := jpeg.Decode(bytes.NewReader(res.Data)); err != nil {
+					t.Errorf("pdf page not valid jpeg: %v", err)
+				}
+			}(p)
+		}
+		wg.Wait()
+		if got := opens.Load(); got != 1 {
+			t.Errorf("pdf SMB opens = %d, want 1 (cached)", got)
+		}
+	}
+}
+
+type countingFS struct {
+	smbfs.LocalFS
+	opens *atomic.Int32
+}
+
+func (c countingFS) Open(rel string) (smbfs.File, error) {
+	c.opens.Add(1)
+	return c.LocalFS.Open(rel)
 }

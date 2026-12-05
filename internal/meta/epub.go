@@ -74,14 +74,41 @@ func ParseEPUB(r io.ReaderAt, size int64, filename string) (*Book, error) {
 	book := &Book{Metadata: pkg.metadata()}
 	book.Normalize(filename)
 
+	opfDir := path.Dir(opfPath)
 	if href := pkg.coverHref(); href != "" {
-		if f := lookup(resolveHref(path.Dir(opfPath), href)); f != nil {
+		if f := lookup(resolveHref(opfDir, href)); f != nil {
 			if data, err := readEntry(f); err == nil {
 				book.Cover = data
 			}
 		}
 	}
+	if pages := extractEPUBPages(pkg, opfDir, lookup); len(pages) > 0 {
+		book.Pages = pages
+		book.PageCount = len(pages)
+	}
 	return book, nil
+}
+
+// ExtractEPUBPage は EPUB 内の指定エントリ (画像) だけを読み出す。
+// archive/zip の ReaderAt により中央ディレクトリと対象エントリだけを Range 読みする。
+func ExtractEPUBPage(r io.ReaderAt, size int64, entryPath string) ([]byte, error) {
+	zr, err := zip.NewReader(r, size)
+	if err != nil {
+		return nil, fmt.Errorf("open zip: %w", err)
+	}
+	var fallback *zip.File
+	for _, f := range zr.File {
+		if f.Name == entryPath {
+			return readEntry(f)
+		}
+		if fallback == nil && strings.EqualFold(f.Name, entryPath) {
+			fallback = f
+		}
+	}
+	if fallback != nil {
+		return readEntry(fallback)
+	}
+	return nil, fmt.Errorf("entry %q not found", entryPath)
 }
 
 func readEntry(f *zip.File) ([]byte, error) {
@@ -130,6 +157,12 @@ type opfItem struct {
 	Properties string `xml:"properties,attr"`
 }
 
+type opfItemref struct {
+	IDRef      string `xml:"idref,attr"`
+	Linear     string `xml:"linear,attr"`
+	Properties string `xml:"properties,attr"`
+}
+
 type opfPackage struct {
 	Metadata struct {
 		Titles       []dcElem  `xml:"title"`
@@ -141,7 +174,8 @@ type opfPackage struct {
 		Descriptions []dcElem  `xml:"description"`
 		Metas        []opfMeta `xml:"meta"`
 	} `xml:"metadata"`
-	Items []opfItem `xml:"manifest>item"`
+	Items []opfItem    `xml:"manifest>item"`
+	Spine []opfItemref `xml:"spine>itemref"`
 	Guide []struct {
 		Type string `xml:"type,attr"`
 		Href string `xml:"href,attr"`
@@ -303,4 +337,195 @@ func containsWord(s, w string) bool {
 		}
 	}
 	return false
+}
+
+func (p *opfPackage) isFixedLayout() bool {
+	for _, m := range p.Metadata.Metas {
+		if m.Property == "rendition:layout" && m.Refines == "" && strings.TrimSpace(m.Value) == "pre-paginated" {
+			return true
+		}
+		if strings.EqualFold(m.Name, "fixed-layout") && strings.EqualFold(strings.TrimSpace(m.Content), "true") {
+			return true
+		}
+	}
+	for _, ref := range p.Spine {
+		if containsWord(ref.Properties, "rendition:layout-pre-paginated") {
+			return true
+		}
+	}
+	return false
+}
+
+// extractEPUBPages は固定レイアウトまたは画像のみの EPUB から spine 順のページ画像一覧を抽出する。
+// リフロー (文章の本) と判定した場合は nil を返す。
+func extractEPUBPages(pkg *opfPackage, opfDir string, lookup func(string) *zip.File) []Page {
+	if len(pkg.Spine) == 0 {
+		return nil
+	}
+	fixed := pkg.isFixedLayout()
+	byID := make(map[string]opfItem, len(pkg.Items))
+	mediaByPath := make(map[string]string, len(pkg.Items))
+	for _, it := range pkg.Items {
+		byID[it.ID] = it
+		resolved := resolveHref(opfDir, it.Href)
+		mediaByPath[strings.ToLower(resolved)] = it.MediaType
+	}
+
+	var pages []Page
+	for _, ref := range pkg.Spine {
+		if strings.EqualFold(ref.Linear, "no") {
+			continue
+		}
+		it, ok := byID[ref.IDRef]
+		if !ok {
+			continue
+		}
+		itemPath := resolveHref(opfDir, it.Href)
+		if isRasterImageMIME(it.MediaType) {
+			if f := lookup(itemPath); f != nil {
+				pages = append(pages, Page{EntryPath: f.Name, MediaType: it.MediaType})
+			}
+			continue
+		}
+		if !isXHTMLItem(it) {
+			if !fixed {
+				return nil
+			}
+			continue
+		}
+		f := lookup(itemPath)
+		if f == nil {
+			if !fixed {
+				return nil
+			}
+			continue
+		}
+		data, err := readEntry(f)
+		if err != nil {
+			if !fixed {
+				return nil
+			}
+			continue
+		}
+		hrefs, hasText := extractXHTMLImages(data)
+		if !fixed && hasText {
+			return nil
+		}
+		added := 0
+		seenInPage := map[string]bool{}
+		baseDir := path.Dir(f.Name)
+		for _, href := range hrefs {
+			resolved := resolveHref(baseDir, href)
+			imgFile := lookup(resolved)
+			if imgFile == nil || seenInPage[imgFile.Name] {
+				continue
+			}
+			mime := mediaByPath[strings.ToLower(imgFile.Name)]
+			if mime == "" {
+				mime = imageMIMEByExt(imgFile.Name)
+			}
+			if !isRasterImageMIME(mime) {
+				continue
+			}
+			seenInPage[imgFile.Name] = true
+			pages = append(pages, Page{EntryPath: imgFile.Name, MediaType: mime})
+			added++
+		}
+		if !fixed && added == 0 {
+			return nil
+		}
+	}
+	return pages
+}
+
+func isRasterImageMIME(mime string) bool {
+	return strings.HasPrefix(mime, "image/") && mime != "image/svg+xml"
+}
+
+func isXHTMLItem(it opfItem) bool {
+	switch it.MediaType {
+	case "application/xhtml+xml", "text/html", "image/svg+xml":
+		return true
+	}
+	switch strings.ToLower(path.Ext(it.Href)) {
+	case ".xhtml", ".html", ".htm", ".svg":
+		return true
+	}
+	return false
+}
+
+func imageMIMEByExt(name string) string {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".png":
+		return "image/png"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".jxl":
+		return "image/jxl"
+	case ".avif":
+		return "image/avif"
+	}
+	return ""
+}
+
+// extractXHTMLImages は XHTML/SVG から <img> / <image> の参照先を文書順に抽出し、
+// body 内に空白以外のテキストがあるかも判定する。
+func extractXHTMLImages(data []byte) (hrefs []string, hasBodyText bool) {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.Strict = false
+	dec.AutoClose = xml.HTMLAutoClose
+	dec.Entity = xml.HTMLEntity
+	dec.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) {
+		return input, nil
+	}
+	inBody := 0
+	skipDepth := 0
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			name := strings.ToLower(t.Name.Local)
+			switch name {
+			case "body":
+				inBody++
+			case "head", "title", "style", "script", "desc":
+				skipDepth++
+			case "img":
+				for _, a := range t.Attr {
+					if strings.EqualFold(a.Name.Local, "src") && strings.TrimSpace(a.Value) != "" {
+						hrefs = append(hrefs, strings.TrimSpace(a.Value))
+					}
+				}
+			case "image":
+				for _, a := range t.Attr {
+					if strings.EqualFold(a.Name.Local, "href") && strings.TrimSpace(a.Value) != "" {
+						hrefs = append(hrefs, strings.TrimSpace(a.Value))
+					}
+				}
+			}
+		case xml.EndElement:
+			switch strings.ToLower(t.Name.Local) {
+			case "body":
+				if inBody > 0 {
+					inBody--
+				}
+			case "head", "title", "style", "script", "desc":
+				if skipDepth > 0 {
+					skipDepth--
+				}
+			}
+		case xml.CharData:
+			if inBody > 0 && skipDepth == 0 && strings.TrimSpace(string(t)) != "" {
+				hasBodyText = true
+			}
+		}
+	}
+	return hrefs, hasBodyText
 }
