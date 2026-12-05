@@ -217,11 +217,15 @@ func (h *Handler) facets(kind library.FacetKind) http.HandlerFunc {
 		}
 		h.paginate(f, "/opds/"+fm.path, q, p, total, TypeNavigation)
 		for _, it := range items {
+			links := []Link{{Rel: "subsection", Href: h.urlWithPSE(fmt.Sprintf("/opds/%s/%d", fm.path, it.ID), pf),
+				Type: TypeAcquisition, Count: it.Count}}
+			if it.CoverBookID != "" {
+				links = append(links, h.coverLinks(it.CoverBookID, it.CoverUpdatedAt)...)
+			}
 			f.Entries = append(f.Entries, Entry{
 				ID: fmt.Sprintf("urn:shoka:%s:%d", fm.path, it.ID), Title: it.Name, Updated: f.Updated,
 				Content: &Text{Type: "text", Value: fmt.Sprintf("%d 冊", it.Count)},
-				Links: []Link{{Rel: "subsection", Href: h.urlWithPSE(fmt.Sprintf("/opds/%s/%d", fm.path, it.ID), pf),
-					Type: TypeAcquisition, Count: it.Count}},
+				Links:   links,
 			})
 		}
 		h.write(w, TypeNavigation, f)
@@ -350,10 +354,7 @@ func (h *Handler) bookEntry(b *library.Book, pf string) Entry {
 		e.Links = append(e.Links, stream)
 	}
 	if b.HasCover {
-		v := "?v=" + strconv.FormatInt(b.UpdatedAt.Unix(), 10)
-		e.Links = append(e.Links,
-			Link{Rel: RelImage, Href: h.url(base + "/cover" + v), Type: "image/jpeg"},
-			Link{Rel: RelThumbnail, Href: h.url(base + "/thumb" + v), Type: "image/jpeg"})
+		e.Links = append(e.Links, h.coverLinks(b.ID, b.UpdatedAt)...)
 	}
 	if b.Series != nil {
 		e.Links = append(e.Links, Link{Rel: "related", Href: h.urlWithPSE(fmt.Sprintf("/opds/series/%d", b.Series.ID), pf),
@@ -418,6 +419,15 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", ContentDisposition(name))
 	w.Header().Set("Cache-Control", "private, no-cache")
 	http.ServeContent(w, r, name, b.MTime, f)
+}
+
+func (h *Handler) coverLinks(bookID string, updatedAt time.Time) []Link {
+	base := "/opds/books/" + bookID
+	v := "?v=" + strconv.FormatInt(updatedAt.Unix(), 10)
+	return []Link{
+		{Rel: RelImage, Href: h.url(base + "/cover" + v), Type: "image/jpeg"},
+		{Rel: RelThumbnail, Href: h.url(base + "/thumb" + v), Type: "image/jpeg"},
+	}
 }
 
 func (h *Handler) cover(thumb bool) http.HandlerFunc {

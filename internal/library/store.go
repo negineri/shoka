@@ -537,11 +537,13 @@ func (st *Store) queryRefs(ctx context.Context, query string, args []any, fn fun
 	return rows.Err()
 }
 
-// Facet は分類 (著者・シリーズ・タグ) と所属書籍数。
+// Facet は分類 (著者・シリーズ・タグ) と所属書籍数、代表表紙情報。
 type Facet struct {
-	ID    int64
-	Name  string
-	Count int
+	ID             int64
+	Name           string
+	Count          int
+	CoverBookID    string
+	CoverUpdatedAt time.Time
 }
 
 // FacetKind は分類の種類。
@@ -587,7 +589,74 @@ func (st *Store) ListFacets(ctx context.Context, userID int64, kind FacetKind, l
 		}
 		out = append(out, f)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if err := st.loadFacetCovers(ctx, userID, kind, out); err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
+
+func (st *Store) loadFacetCovers(ctx context.Context, userID int64, kind FacetKind, facets []Facet) error {
+	if len(facets) == 0 {
+		return nil
+	}
+	byID := make(map[int64]*Facet, len(facets))
+	ph := make([]string, len(facets))
+	args := make([]any, 0, len(facets)+1)
+	args = append(args, userID)
+	for i := range facets {
+		byID[facets[i].ID] = &facets[i]
+		ph[i] = "?"
+		args = append(args, facets[i].ID)
+	}
+	in := strings.Join(ph, ",")
+	// in はプレースホルダ (?) の列のみ。
+	var q string
+	switch kind {
+	case FacetAuthor:
+		q = `SELECT author_id, id, updated_at FROM (
+			SELECT ba.author_id, b.id, b.updated_at,
+				ROW_NUMBER() OVER (PARTITION BY ba.author_id ORDER BY b.sort_title, b.id) AS rn
+			FROM book_authors ba JOIN books b ON b.id = ba.book_id
+			WHERE b.user_id = ? AND b.has_cover = 1 AND ba.author_id IN (` + in + `)
+		) WHERE rn = 1`
+	case FacetSeries:
+		q = `SELECT series_id, id, updated_at FROM (
+			SELECT b.series_id, b.id, b.updated_at,
+				ROW_NUMBER() OVER (PARTITION BY b.series_id ORDER BY b.series_index IS NULL, b.series_index, b.sort_title, b.id) AS rn
+			FROM books b
+			WHERE b.user_id = ? AND b.has_cover = 1 AND b.series_id IN (` + in + `)
+		) WHERE rn = 1`
+	case FacetTag:
+		q = `SELECT tag_id, id, updated_at FROM (
+			SELECT bt.tag_id, b.id, b.updated_at,
+				ROW_NUMBER() OVER (PARTITION BY bt.tag_id ORDER BY b.sort_title, b.id) AS rn
+			FROM book_tags bt JOIN books b ON b.id = bt.book_id
+			WHERE b.user_id = ? AND b.has_cover = 1 AND bt.tag_id IN (` + in + `)
+		) WHERE rn = 1`
+	default:
+		return fmt.Errorf("unknown facet kind %d", kind)
+	}
+	rows, err := st.db.QueryContext(ctx, q, args...) //nolint:gosec // in はプレースホルダ (?) の列のみ
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var fid int64
+		var bid string
+		var updated int64
+		if err := rows.Scan(&fid, &bid, &updated); err != nil {
+			return err
+		}
+		if f, ok := byID[fid]; ok {
+			f.CoverBookID = bid
+			f.CoverUpdatedAt = time.Unix(updated, 0)
+		}
+	}
+	return rows.Err()
 }
 
 // FacetName はユーザーの分類名を返す。
