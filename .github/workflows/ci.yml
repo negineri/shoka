@@ -58,6 +58,69 @@ jobs:
       - name: Coverage summary
         run: go tool cover -func=coverage.out | tail -n 1
 
+  # 実際の Samba サーバーに対する結合テスト（ユーザー毎に別の共有・別の認証情報）
+  smb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SHOKA_REQUIRE_SMB: "1"
+      SHOKA_SMB_TEST_HOST: 127.0.0.1
+      SHOKA_SMB_TEST_PORT: "445"
+      SHOKA_SMB_TEST_USER: alice
+      SHOKA_SMB_TEST_SHARE: alice-books
+      SHOKA_SMB_TEST_DIR: /srv/smb/alice
+      SHOKA_SMB_TEST_OTHER_SHARE: bob-books
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+      - name: Install Samba and poppler-utils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends samba poppler-utils
+      - name: Configure Samba
+        run: |
+          # テスト用のパスワードはジョブ毎に生成する
+          ALICE_PASSWORD="$(openssl rand -hex 16)"
+          BOB_PASSWORD="$(openssl rand -hex 16)"
+          echo "::add-mask::${ALICE_PASSWORD}"
+          echo "::add-mask::${BOB_PASSWORD}"
+          echo "SHOKA_SMB_TEST_PASSWORD=${ALICE_PASSWORD}" >> "${GITHUB_ENV}"
+
+          for u in alice bob; do
+            sudo useradd --no-create-home --shell /usr/sbin/nologin "${u}"
+            sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" "/srv/smb/${u}"
+          done
+          printf '%s\n%s\n' "${ALICE_PASSWORD}" "${ALICE_PASSWORD}" | sudo smbpasswd -a -s alice
+          printf '%s\n%s\n' "${BOB_PASSWORD}" "${BOB_PASSWORD}" | sudo smbpasswd -a -s bob
+
+          sudo tee -a /etc/samba/smb.conf >/dev/null <<'EOF'
+
+          [alice-books]
+            path = /srv/smb/alice
+            valid users = alice
+            read only = yes
+            browseable = no
+
+          [bob-books]
+            path = /srv/smb/bob
+            valid users = bob
+            read only = yes
+            browseable = no
+          EOF
+          testparm -s >/dev/null
+          sudo systemctl restart smbd
+          sudo systemctl --no-pager status smbd | head -n 5
+      - name: Run SMB integration tests
+        run: go test -race -count=1 -run 'SMB' -v ./internal/smbfs/ ./internal/library/
+      - name: Show Samba logs
+        if: failure()
+        run: sudo tail -n 100 /var/log/samba/log.smbd || true
+
   # コンテナイメージのビルドと起動確認（push はしない）
   docker:
     runs-on: ubuntu-24.04

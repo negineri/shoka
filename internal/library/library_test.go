@@ -54,6 +54,14 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
+	// テストでは Host にローカルディレクトリを入れる。
+	return newEnvWithDial(t, func(ctx context.Context, c smbfs.Config) (smbfs.FS, error) {
+		return smbfs.LocalFS{Root: c.Host}, nil
+	})
+}
+
+func newEnvWithDial(t *testing.T, dial smbfs.Dialer) *env {
+	t.Helper()
 	ctx := context.Background()
 	d, err := db.Open(ctx, ":memory:")
 	if err != nil {
@@ -68,11 +76,7 @@ func newEnv(t *testing.T) *env {
 	box, _ := crypto.New(bytes.Repeat([]byte{1}, 32))
 	e := &env{db: d, root: map[int64]string{}}
 	svc, err := NewService(Options{
-		Store: NewStore(d), Box: box, DataDir: t.TempDir(), Workers: 2,
-		Dial: func(ctx context.Context, c smbfs.Config) (smbfs.FS, error) {
-			// テストでは Host にローカルディレクトリを入れる。
-			return smbfs.LocalFS{Root: c.Host}, nil
-		},
+		Store: NewStore(d), Box: box, DataDir: t.TempDir(), Workers: 2, Dial: dial,
 	})
 	if err != nil {
 		t.Fatal(err)

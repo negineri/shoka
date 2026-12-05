@@ -38,6 +38,10 @@ linters:
     presets:
       - std-error-handling
     rules:
+      # テスト用ヘルパー (Samba の別ユーザーから読める権限でフィクスチャを書く)
+      - path: internal/testutil/
+        linters:
+          - gosec
       - path: _test\.go
         linters:
           - bodyclose
