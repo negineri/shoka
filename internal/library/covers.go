@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,8 +26,8 @@ func (c *Covers) Path(userID int64, bookID string, thumb bool) string {
 }
 
 // Save は元画像から表紙とサムネイルを生成して保存する。
-func (c *Covers) Save(userID int64, bookID string, src []byte) error {
-	cover, thumb, err := meta.Images(src)
+func (c *Covers) Save(ctx context.Context, userID int64, bookID string, src []byte) error {
+	cover, thumb, err := meta.Images(ctx, src)
 	if err != nil {
 		return err
 	}

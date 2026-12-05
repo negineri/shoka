@@ -15,8 +15,13 @@ import (
 
 const maxEntrySize = 32 << 20 // 表紙や OPF として読み込むエントリの上限
 
-// ParseEPUB は EPUB を解析する。r は EPUB 全体を指す ReaderAt。
-func ParseEPUB(r io.ReaderAt, size int64, filename string) (*Book, error) {
+type epubArchive struct {
+	opfPath string
+	pkg     *opfPackage
+	lookup  func(string) *zip.File
+}
+
+func openEPUB(r io.ReaderAt, size int64) (*epubArchive, error) {
 	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return nil, fmt.Errorf("open zip: %w", err)
@@ -70,18 +75,63 @@ func ParseEPUB(r io.ReaderAt, size int64, filename string) (*Book, error) {
 	if err != nil {
 		return nil, err
 	}
+	return &epubArchive{opfPath: opfPath, pkg: pkg, lookup: lookup}, nil
+}
 
-	book := &Book{Metadata: pkg.metadata()}
+// ParseEPUB は EPUB を解析する。r は EPUB 全体を指す ReaderAt。
+func ParseEPUB(r io.ReaderAt, size int64, filename string) (*Book, error) {
+	arc, err := openEPUB(r, size)
+	if err != nil {
+		return nil, err
+	}
+
+	book := &Book{Metadata: arc.pkg.metadata()}
 	book.Normalize(filename)
 
-	if href := pkg.coverHref(); href != "" {
-		if f := lookup(resolveHref(path.Dir(opfPath), href)); f != nil {
+	base := path.Dir(arc.opfPath)
+	for _, href := range arc.pkg.coverHrefs() {
+		if f := arc.lookup(resolveHref(base, href)); f != nil {
 			if data, err := readEntry(f); err == nil {
 				book.Cover = data
+				break
 			}
 		}
 	}
 	return book, nil
+}
+
+// EPUBFallbackCovers は ParseEPUB が選んだ表紙の次以降の画像候補を最大 limit 枚返す。
+// 最初の表紙がデコードできなかったときのフォールバック用。
+func EPUBFallbackCovers(r io.ReaderAt, size int64, limit int) [][]byte {
+	if limit <= 0 {
+		return nil
+	}
+	arc, err := openEPUB(r, size)
+	if err != nil {
+		return nil
+	}
+	base := path.Dir(arc.opfPath)
+	var out [][]byte
+	skippedFirst := false
+	for _, href := range arc.pkg.coverHrefs() {
+		f := arc.lookup(resolveHref(base, href))
+		if f == nil {
+			continue
+		}
+		data, err := readEntry(f)
+		if err != nil {
+			continue
+		}
+		if !skippedFirst {
+			skippedFirst = true
+			continue
+		}
+		out = append(out, data)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
 }
 
 func readEntry(f *zip.File) ([]byte, error) {
@@ -249,11 +299,20 @@ func (p *opfPackage) metadata() Metadata {
 	return m
 }
 
-func (p *opfPackage) coverHref() string {
+func (p *opfPackage) coverHrefs() []string {
 	isImage := func(it opfItem) bool { return strings.HasPrefix(it.MediaType, "image/") }
+	var out []string
+	seen := map[string]bool{}
+	add := func(href string) {
+		if href == "" || seen[href] {
+			return
+		}
+		seen[href] = true
+		out = append(out, href)
+	}
 	for _, it := range p.Items {
 		if isImage(it) && containsWord(it.Properties, "cover-image") {
-			return it.Href
+			add(it.Href)
 		}
 	}
 	for _, meta := range p.Metadata.Metas {
@@ -262,21 +321,21 @@ func (p *opfPackage) coverHref() string {
 		}
 		for _, it := range p.Items {
 			if it.ID == meta.Content && isImage(it) {
-				return it.Href
+				add(it.Href)
 			}
 		}
 	}
 	for _, it := range p.Items {
 		if isImage(it) && (strings.Contains(strings.ToLower(it.ID), "cover") || strings.Contains(strings.ToLower(it.Href), "cover")) {
-			return it.Href
+			add(it.Href)
 		}
 	}
 	for _, it := range p.Items {
 		if isImage(it) {
-			return it.Href
+			add(it.Href)
 		}
 	}
-	return ""
+	return out
 }
 
 func first(es []dcElem) string {

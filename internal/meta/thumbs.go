@@ -2,12 +2,22 @@ package meta
 
 import (
 	"bytes"
+	"context"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	_ "image/gif" // register decoder
 	"image/jpeg"
 	_ "image/png" // register decoder
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
 
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp" // register decoder
@@ -16,20 +26,41 @@ import (
 // 画像サイズの上限 (展開爆弾対策)。
 const maxPixels = 100_000_000
 
+// 外部画像デコーダの実行タイムアウト。
+const imageToolTimeout = 60 * time.Second
+
 // Image sizes.
 const (
 	CoverMaxHeight = 1600
 	ThumbMaxHeight = 400
 )
 
+var (
+	jxlContainerSig = []byte{0x00, 0x00, 0x00, 0x0C, 'J', 'X', 'L', ' ', 0x0D, 0x0A, 0x87, 0x0A}
+	jxlDimsRe       = regexp.MustCompile(`JPEG XL image,\s*(\d+)x(\d+)`)
+)
+
 // Images は表紙画像から配信用の表紙とサムネイル (いずれも JPEG) を生成する。
-func Images(src []byte) (cover, thumb []byte, err error) {
+// 標準デコーダで扱えない JPEG XL / AVIF は外部ツール (djxl / avifdec) で PNG に変換してから縮小する。
+func Images(ctx context.Context, src []byte) (cover, thumb []byte, err error) {
+	switch {
+	case isJXL(src):
+		src, err = decodeJXL(ctx, src)
+		if err != nil {
+			return nil, nil, err
+		}
+	case isAVIF(src):
+		src, err = decodeAVIF(ctx, src)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(src))
 	if err != nil {
 		return nil, nil, err
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > maxPixels {
-		return nil, nil, errors.New("image dimensions out of range")
+	if err := checkDimensions(cfg.Width, cfg.Height); err != nil {
+		return nil, nil, err
 	}
 	img, _, err := image.Decode(bytes.NewReader(src))
 	if err != nil {
@@ -42,6 +73,138 @@ func Images(src []byte) (cover, thumb []byte, err error) {
 		return nil, nil, err
 	}
 	return cover, thumb, nil
+}
+
+func checkDimensions(w, h int) error {
+	if w <= 0 || h <= 0 || int64(w) > maxPixels/int64(h) {
+		return errors.New("image dimensions out of range")
+	}
+	return nil
+}
+
+func isJXL(src []byte) bool {
+	if len(src) >= 2 && src[0] == 0xFF && src[1] == 0x0A {
+		return true
+	}
+	return bytes.HasPrefix(src, jxlContainerSig)
+}
+
+func isAVIF(src []byte) bool {
+	if len(src) < 12 || string(src[4:8]) != "ftyp" {
+		return false
+	}
+	isBrand := func(b []byte) bool {
+		return string(b) == "avif" || string(b) == "avis"
+	}
+	if isBrand(src[8:12]) {
+		return true
+	}
+	rawSize := binary.BigEndian.Uint32(src[0:4])
+	for off := 16; off+4 <= len(src) && (rawSize == 0 || uint64(off+4) <= uint64(rawSize)); off += 4 {
+		if isBrand(src[off : off+4]) {
+			return true
+		}
+	}
+	return false
+}
+
+func writeTempFile(dir, pattern string, data []byte) (string, error) {
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+func decodeJXL(ctx context.Context, src []byte) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, imageToolTimeout)
+	defer cancel()
+	dir, err := os.MkdirTemp("", "shoka-jxl-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+
+	inPath, err := writeTempFile(dir, "in-*.jxl", src)
+	if err != nil {
+		return nil, err
+	}
+	outPath := filepath.Join(dir, "out.png")
+
+	// 展開爆弾対策として、デコード前に jxlinfo で寸法を検証する。
+	w, h, err := jxlDimensions(ctx, inPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkDimensions(w, h); err != nil {
+		return nil, err
+	}
+
+	cmd := exec.CommandContext(ctx, "djxl", "--quiet", "--num_threads=1", inPath, outPath)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("djxl: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return os.ReadFile(outPath)
+}
+
+func jxlDimensions(ctx context.Context, p string) (w, h int, err error) {
+	cmd := exec.CommandContext(ctx, "jxlinfo", p)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, 0, fmt.Errorf("jxlinfo: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return parseJXLInfoDimensions(string(out))
+}
+
+func parseJXLInfoDimensions(out string) (w, h int, err error) {
+	m := jxlDimsRe.FindStringSubmatch(out)
+	if m == nil {
+		return 0, 0, errors.New("jxlinfo: dimensions not found")
+	}
+	w, err = strconv.Atoi(m[1])
+	if err != nil {
+		return 0, 0, fmt.Errorf("jxlinfo width: %w", err)
+	}
+	h, err = strconv.Atoi(m[2])
+	if err != nil {
+		return 0, 0, fmt.Errorf("jxlinfo height: %w", err)
+	}
+	return w, h, nil
+}
+
+func decodeAVIF(ctx context.Context, src []byte) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, imageToolTimeout)
+	defer cancel()
+	dir, err := os.MkdirTemp("", "shoka-avif-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+
+	inPath, err := writeTempFile(dir, "in-*.avif", src)
+	if err != nil {
+		return nil, err
+	}
+	outPath := filepath.Join(dir, "out.png")
+
+	cmd := exec.CommandContext(ctx, "avifdec", "--jobs", "1", "--size-limit", strconv.Itoa(maxPixels), inPath, outPath)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("avifdec: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return os.ReadFile(outPath)
 }
 
 func encodeScaled(img image.Image, maxH int) ([]byte, error) {
