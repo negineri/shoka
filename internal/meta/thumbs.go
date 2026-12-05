@@ -108,6 +108,21 @@ func isAVIF(src []byte) bool {
 	return false
 }
 
+func writeTempFile(dir, pattern string, data []byte) (string, error) {
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	return f.Name(), nil
+}
+
 func decodeJXL(ctx context.Context, src []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, imageToolTimeout)
 	defer cancel()
@@ -117,11 +132,11 @@ func decodeJXL(ctx context.Context, src []byte) ([]byte, error) {
 	}
 	defer os.RemoveAll(dir)
 
-	inPath := filepath.Join(dir, "in.jxl")
-	outPath := filepath.Join(dir, "out.png")
-	if err := os.WriteFile(inPath, src, 0o600); err != nil {
+	inPath, err := writeTempFile(dir, "in-*.jxl", src)
+	if err != nil {
 		return nil, err
 	}
+	outPath := filepath.Join(dir, "out.png")
 
 	// 展開爆弾対策として、デコード前に jxlinfo で寸法を検証する。
 	w, h, err := jxlDimensions(ctx, inPath)
@@ -177,11 +192,11 @@ func decodeAVIF(ctx context.Context, src []byte) ([]byte, error) {
 	}
 	defer os.RemoveAll(dir)
 
-	inPath := filepath.Join(dir, "in.avif")
-	outPath := filepath.Join(dir, "out.png")
-	if err := os.WriteFile(inPath, src, 0o600); err != nil {
+	inPath, err := writeTempFile(dir, "in-*.avif", src)
+	if err != nil {
 		return nil, err
 	}
+	outPath := filepath.Join(dir, "out.png")
 
 	cmd := exec.CommandContext(ctx, "avifdec", "--jobs", "1", "--size-limit", strconv.Itoa(maxPixels), inPath, outPath)
 	var stderr bytes.Buffer
