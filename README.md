@@ -53,7 +53,7 @@ IdP 側ではリダイレクト URI に `${BASE_URL}/auth/callback` を登録し
 docker compose -f compose.example.yaml up -d --build
 ```
 
-PDF のメタデータ抽出と表紙生成に poppler-utils (`pdfinfo`, `pdftoppm`) を使います。Docker イメージには同梱済みです。ローカルで直接動かす場合はインストールしてください。
+PDF のメタデータ抽出と表紙生成に poppler-utils (`pdfinfo`, `pdftoppm`)、JPEG XL / AVIF 表紙の変換に `libjxl-tools` (`djxl`, `jxlinfo`) / `libavif-bin` (`avifdec`) を使います。Docker イメージには同梱済みです。ローカルで直接動かす場合は必要に応じてインストールしてください。
 
 ```bash
 go run ./cmd/shoka

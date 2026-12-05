@@ -379,8 +379,13 @@ func (s *Service) indexFile(ctx context.Context, fs smbfs.FS, src *Source, e smb
 	rec := &BookRecord{ID: id, UserID: src.UserID, SourceID: src.ID, RelPath: e.RelPath, MIME: mime,
 		Size: e.Size, MTime: e.ModTime.Unix(), Meta: book.Metadata}
 	if book.Cover != nil {
-		if err := s.covers.Save(src.UserID, id, book.Cover); err != nil {
-			s.log.Debug("cover", "path", e.RelPath, "err", err)
+		if err := s.covers.Save(ctx, src.UserID, id, book.Cover); err != nil {
+			if mime == meta.MIMEEPUB && s.saveEPUBFallbackCover(ctx, fs, e, src.UserID, id) {
+				rec.HasCover = true
+				s.log.Warn("cover failed; using fallback image", "path", e.RelPath, "err", err)
+			} else {
+				s.log.Warn("cover failed", "path", e.RelPath, "err", err)
+			}
 		} else {
 			rec.HasCover = true
 		}
@@ -395,6 +400,22 @@ func (s *Service) indexFile(ctx context.Context, fs smbfs.FS, src *Source, e smb
 		s.log.Info("metadata extraction failed; using filename", "path", e.RelPath, "err", extractErr)
 	}
 	return nil
+}
+
+const maxCoverFallbacks = 4
+
+func (s *Service) saveEPUBFallbackCover(ctx context.Context, fs smbfs.FS, e smbfs.Entry, userID int64, bookID string) bool {
+	f, err := fs.Open(e.RelPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	for _, data := range meta.EPUBFallbackCovers(f, e.Size, maxCoverFallbacks) {
+		if err := s.covers.Save(ctx, userID, bookID, data); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) extract(ctx context.Context, fs smbfs.FS, e smbfs.Entry, mime string) (*meta.Book, error) {
