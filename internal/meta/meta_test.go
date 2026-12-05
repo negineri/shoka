@@ -345,7 +345,8 @@ func TestDetectAndConvertPage(t *testing.T) {
 }
 
 func TestImages(t *testing.T) {
-	cover, thumb, err := Images(pngBytes(t, 300, 2000))
+	ctx := context.Background()
+	cover, thumb, err := Images(ctx, pngBytes(t, 300, 2000))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +362,177 @@ func TestImages(t *testing.T) {
 			t.Errorf("height = %d, want %d", img.Bounds().Dy(), tc.h)
 		}
 	}
-	if _, _, err := Images([]byte("garbage")); err == nil {
+	if _, _, err := Images(ctx, []byte("garbage")); err == nil {
 		t.Error("expected error")
+	}
+}
+
+func TestImageFormatDetection(t *testing.T) {
+	if !isJXL([]byte{0xFF, 0x0A, 0x00}) {
+		t.Error("naked JXL not detected")
+	}
+	if !isJXL(append(append([]byte{}, jxlContainerSig...), 0x00)) {
+		t.Error("container JXL not detected")
+	}
+	if isJXL([]byte{0xFF, 0xD8, 0xFF}) {
+		t.Error("JPEG misdetected as JXL")
+	}
+
+	// major brand = avif
+	avifMajor := []byte{0, 0, 0, 20, 'f', 't', 'y', 'p', 'a', 'v', 'i', 'f', 0, 0, 0, 0, 'm', 'i', 'f', '1'}
+	if !isAVIF(avifMajor) {
+		t.Error("AVIF major brand not detected")
+	}
+	// compatible brand = avis
+	avifCompat := []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'm', 'i', 'f', '1', 0, 0, 0, 0, 'm', 'i', 'a', 'f', 'a', 'v', 'i', 's'}
+	if !isAVIF(avifCompat) {
+		t.Error("AVIF compatible brand not detected")
+	}
+	// non-AVIF ftyp (heic)
+	heic := []byte{0, 0, 0, 20, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c', 0, 0, 0, 0, 'm', 'i', 'f', '1'}
+	if isAVIF(heic) {
+		t.Error("HEIC misdetected as AVIF")
+	}
+	if isAVIF([]byte("short")) {
+		t.Error("short bytes misdetected as AVIF")
+	}
+
+	w, h, err := parseJXLInfoDimensions("JPEG XL file format container (ISO/IEC 18181-2)\nJPEG XL image, 1200x1800, lossy, 8-bit RGB\n")
+	if err != nil || w != 1200 || h != 1800 {
+		t.Errorf("parseJXLInfoDimensions = %d, %d, %v", w, h, err)
+	}
+	if _, _, err := parseJXLInfoDimensions("unexpected output"); err == nil {
+		t.Error("expected parseJXLInfoDimensions error")
+	}
+	if err := checkDimensions(10000, 10000); err != nil {
+		t.Errorf("10000x10000 should be allowed: %v", err)
+	}
+	if err := checkDimensions(10001, 10000); err == nil {
+		t.Error("10001x10000 should exceed maxPixels")
+	}
+	if err := checkDimensions(0, 100); err == nil {
+		t.Error("zero width should fail")
+	}
+}
+
+func TestImagesJXL(t *testing.T) {
+	for _, bin := range []string{"cjxl", "djxl", "jxlinfo"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not installed", bin)
+		}
+	}
+	dir := t.TempDir()
+	pngPath := filepath.Join(dir, "in.png")
+	if err := os.WriteFile(pngPath, pngBytes(t, 300, 2000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"naked", []string{"--quiet"}},
+		{"container", []string{"--quiet", "--container=1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jxlPath := filepath.Join(dir, tc.name+".jxl")
+			args := append([]string{pngPath, jxlPath}, tc.args...)
+			if out, err := exec.Command("cjxl", args...).CombinedOutput(); err != nil {
+				t.Fatalf("cjxl failed: %v: %s", err, out)
+			}
+			jxlBytes, err := os.ReadFile(jxlPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cover, thumb, err := Images(context.Background(), jxlBytes)
+			if err != nil {
+				t.Fatalf("Images(jxl) failed: %v", err)
+			}
+			for _, want := range []struct {
+				data []byte
+				h    int
+			}{{cover, CoverMaxHeight}, {thumb, ThumbMaxHeight}} {
+				img, err := jpeg.Decode(bytes.NewReader(want.data))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if img.Bounds().Dy() != want.h {
+					t.Errorf("height = %d, want %d", img.Bounds().Dy(), want.h)
+				}
+			}
+		})
+	}
+}
+
+func TestImagesAVIF(t *testing.T) {
+	for _, bin := range []string{"avifenc", "avifdec"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not installed", bin)
+		}
+	}
+	dir := t.TempDir()
+	pngPath := filepath.Join(dir, "in.png")
+	avifPath := filepath.Join(dir, "in.avif")
+	if err := os.WriteFile(pngPath, pngBytes(t, 300, 2000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("avifenc", pngPath, avifPath).CombinedOutput(); err != nil {
+		t.Fatalf("avifenc failed: %v: %s", err, out)
+	}
+	avifBytes, err := os.ReadFile(avifPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cover, thumb, err := Images(context.Background(), avifBytes)
+	if err != nil {
+		t.Fatalf("Images(avif) failed: %v", err)
+	}
+	for _, want := range []struct {
+		data []byte
+		h    int
+	}{{cover, CoverMaxHeight}, {thumb, ThumbMaxHeight}} {
+		img, err := jpeg.Decode(bytes.NewReader(want.data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if img.Bounds().Dy() != want.h {
+			t.Errorf("height = %d, want %d", img.Bounds().Dy(), want.h)
+		}
+	}
+}
+
+func TestEPUBFallbackCovers(t *testing.T) {
+	opf := `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+ <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Fallback</dc:title></metadata>
+ <manifest>
+  <item id="p1" href="images/p1.png" media-type="image/png" properties="cover-image"/>
+  <item id="p2" href="images/p2.png" media-type="image/png"/>
+  <item id="p3" href="images/p3.png" media-type="image/png"/>
+ </manifest>
+</package>`
+	img1 := []byte("broken-cover")
+	img2 := pngBytes(t, 10, 20)
+	img3 := pngBytes(t, 15, 25)
+	r := buildEPUB(t, map[string][]byte{
+		"META-INF/container.xml": []byte(containerXML),
+		"OEBPS/content.opf":      []byte(opf),
+		"OEBPS/images/p1.png":    img1,
+		"OEBPS/images/p2.png":    img2,
+		"OEBPS/images/p3.png":    img3,
+	})
+	b, err := ParseEPUB(r, r.Size(), "f.epub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(b.Cover, img1) {
+		t.Fatal("expected p1 as primary cover")
+	}
+	fallbacks := EPUBFallbackCovers(r, r.Size(), 1)
+	if len(fallbacks) != 1 || !bytes.Equal(fallbacks[0], img2) {
+		t.Fatalf("fallbacks(1) = len %d, want [img2]", len(fallbacks))
+	}
+	fallbacks = EPUBFallbackCovers(r, r.Size(), 5)
+	if len(fallbacks) != 2 || !bytes.Equal(fallbacks[0], img2) || !bytes.Equal(fallbacks[1], img3) {
+		t.Fatalf("fallbacks(5) = len %d, want [img2, img3]", len(fallbacks))
 	}
 }

@@ -3,7 +3,6 @@ package meta
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -13,12 +12,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"golang.org/x/image/draw"
 )
-
-const imageToolTimeout = 30 * time.Second
 
 // DetectImageMIME は先頭バイトから画像の MIME type を推定する。判別できない場合は fallback を使う。
 func DetectImageMIME(data []byte, fallback string) string {
@@ -27,7 +23,7 @@ func DetectImageMIME(data []byte, fallback string) string {
 		return "image/jxl"
 	case len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP":
 		return "image/webp"
-	case len(data) >= 12 && string(data[4:8]) == "ftyp" && (string(data[8:12]) == "avif" || string(data[8:12]) == "avis"):
+	case isAVIF(data):
 		return "image/avif"
 	case len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff:
 		return "image/jpeg"
@@ -45,16 +41,6 @@ func DetectImageMIME(data []byte, fallback string) string {
 	return "application/octet-stream"
 }
 
-func isJXL(data []byte) bool {
-	if len(data) >= 2 && data[0] == 0xff && data[1] == 0x0a {
-		return true
-	}
-	if len(data) >= 12 && bytes.Equal(data[:12], []byte{0x00, 0x00, 0x00, 0x0c, 'J', 'X', 'L', ' ', 0x0d, 0x0a, 0x87, 0x0a}) {
-		return true
-	}
-	return false
-}
-
 // IsUniversalImageMIME は OPDS PSE クライアントが広くそのまま表示できる形式かを返す。
 func IsUniversalImageMIME(mime string) bool {
 	switch mime {
@@ -64,18 +50,24 @@ func IsUniversalImageMIME(mime string) bool {
 	return false
 }
 
-// ConvertPageToJPEG はページ画像 (JPEG XL / WebP 等) を JPEG に変換する。
+// ConvertPageToJPEG はページ画像 (JPEG XL / AVIF / WebP 等) を JPEG に変換する。
 func ConvertPageToJPEG(ctx context.Context, data []byte, mediaType string) ([]byte, error) {
 	mime := DetectImageMIME(data, mediaType)
-	if mime == "image/jxl" {
+	switch mime {
+	case "image/jxl":
 		return convertJXLToJPEG(ctx, data)
+	case "image/avif":
+		var err error
+		if data, err = decodeAVIF(ctx, data); err != nil {
+			return nil, err
+		}
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("decode %s config: %w", mime, err)
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > maxPixels {
-		return nil, errors.New("image dimensions out of range")
+	if err := checkDimensions(cfg.Width, cfg.Height); err != nil {
+		return nil, err
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -100,12 +92,19 @@ func convertJXLToJPEG(ctx context.Context, data []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	inPath := filepath.Join(dir, "in.jxl")
-	outPath := filepath.Join(dir, "out.jpg")
-	if err := os.WriteFile(inPath, data, 0o600); err != nil {
+	inPath, err := writeTempFile(dir, "in-*.jxl", data)
+	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, "djxl", inPath, outPath)
+	w, h, err := jxlDimensions(ctx, inPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkDimensions(w, h); err != nil {
+		return nil, err
+	}
+	outPath := filepath.Join(dir, "out.jpg")
+	cmd := exec.CommandContext(ctx, "djxl", "--quiet", "--num_threads=1", inPath, outPath)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

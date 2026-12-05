@@ -10,9 +10,11 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -356,4 +358,129 @@ type countingFS struct {
 func (c countingFS) Open(rel string) (smbfs.File, error) {
 	c.opens.Add(1)
 	return c.LocalFS.Open(rel)
+}
+
+func writeCustomEPUB(t *testing.T, p, title, manifest string, entries map[string][]byte) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name string, data []byte) {
+		w, _ := zw.Create(name)
+		w.Write(data)
+	}
+	add("META-INF/container.xml", []byte(`<container><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`))
+	add("content.opf", fmt.Appendf(nil, `<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>%s</dc:title></metadata><manifest>%s</manifest></package>`, title, manifest))
+	for name, data := range entries {
+		add(name, data)
+	}
+	zw.Close()
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCoverFallbackAndWarnLog(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	var logBuf bytes.Buffer
+	e.svc.log = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	var validPNG bytes.Buffer
+	png.Encode(&validPNG, image.NewRGBA(image.Rect(0, 0, 20, 30)))
+
+	dir := t.TempDir()
+	// 1 枚目が壊れていて 2 枚目が有効な PNG → フォールバック成功 + Warn ログ
+	writeCustomEPUB(t, filepath.Join(dir, "fallback.epub"), "Fallback Book",
+		`<item id="c1" href="p1.png" media-type="image/png" properties="cover-image"/>`+
+			`<item id="c2" href="p2.png" media-type="image/png"/>`,
+		map[string][]byte{
+			"p1.png": []byte("not-an-image"),
+			"p2.png": validPNG.Bytes(),
+		})
+	// 壊れた表紙のみ → HasCover=false + Warn ログ
+	writeCustomEPUB(t, filepath.Join(dir, "broken-cover.epub"), "Broken Cover Book",
+		`<item id="c1" href="p1.png" media-type="image/png" properties="cover-image"/>`,
+		map[string][]byte{
+			"p1.png": []byte("not-an-image"),
+		})
+
+	src := e.addSource(t, 1, dir)
+	stats, err := e.svc.ScanSource(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Added != 2 || stats.Failed != 0 {
+		t.Fatalf("stats = %+v", stats)
+	}
+
+	books, _, err := e.svc.ListBooks(ctx, 1, BookFilter{}, OrderTitle, 50, 0)
+	if err != nil || len(books) != 2 {
+		t.Fatalf("ListBooks = %d, %v", len(books), err)
+	}
+	byTitle := map[string]*Book{}
+	for _, b := range books {
+		byTitle[b.Title] = b
+	}
+	if !byTitle["Fallback Book"].HasCover {
+		t.Error("Fallback Book should have cover from second image")
+	}
+	if _, err := os.Stat(e.svc.Covers().Path(1, byTitle["Fallback Book"].ID, true)); err != nil {
+		t.Errorf("fallback thumb not saved: %v", err)
+	}
+	if byTitle["Broken Cover Book"].HasCover {
+		t.Error("Broken Cover Book should not have cover")
+	}
+
+	logs := logBuf.String()
+	if !strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "broken-cover.epub") || !strings.Contains(logs, "fallback.epub") {
+		t.Errorf("expected WARN logs for cover failures, got:\n%s", logs)
+	}
+}
+
+func TestScanJXLCoverEPUB(t *testing.T) {
+	for _, bin := range []string{"cjxl", "djxl", "jxlinfo"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not installed", bin)
+		}
+	}
+	tmp := t.TempDir()
+	pngPath := filepath.Join(tmp, "cover.png")
+	jxlPath := filepath.Join(tmp, "cover.jxl")
+	var pngBuf bytes.Buffer
+	png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 40, 60)))
+	if err := os.WriteFile(pngPath, pngBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("cjxl", pngPath, jxlPath, "--quiet").CombinedOutput(); err != nil {
+		t.Fatalf("cjxl: %v: %s", err, out)
+	}
+	jxlBytes, err := os.ReadFile(jxlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	e := newEnv(t)
+	dir := t.TempDir()
+	writeCustomEPUB(t, filepath.Join(dir, "jxl.epub"), "JXL Book",
+		`<item id="img-p001" href="images/p001.jxl" media-type="image/jxl" properties="cover-image"/>`,
+		map[string][]byte{"images/p001.jxl": jxlBytes})
+
+	src := e.addSource(t, 1, dir)
+	if _, err := e.svc.ScanSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	books, _, err := e.svc.ListBooks(ctx, 1, BookFilter{}, OrderTitle, 50, 0)
+	if err != nil || len(books) != 1 {
+		t.Fatalf("ListBooks = %d, %v", len(books), err)
+	}
+	if !books[0].HasCover {
+		t.Fatal("JXL EPUB should have HasCover=true")
+	}
+	for _, thumb := range []bool{false, true} {
+		if _, err := os.Stat(e.svc.Covers().Path(1, books[0].ID, thumb)); err != nil {
+			t.Errorf("cover (thumb=%v) not saved: %v", thumb, err)
+		}
+	}
 }
