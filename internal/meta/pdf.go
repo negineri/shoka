@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,12 +23,21 @@ func ParsePDF(ctx context.Context, localPath, filename string) (*Book, error) {
 	if err != nil {
 		return nil, err
 	}
-	book := &Book{Metadata: pdfMetadata(info)}
+	meta, pages := parsePDFInfo(info)
+	book := &Book{Metadata: meta, PageCount: pages}
 	book.Normalize(filename)
-	if cover, err := renderFirstPage(ctx, localPath); err == nil {
+	if cover, err := renderPDFPageScaled(ctx, localPath, 1, 1200); err == nil {
 		book.Cover = cover
 	}
 	return book, nil
+}
+
+// RenderPDFPage はローカルの PDF ファイルの指定ページ (1 始まり) を JPEG として描画する。
+func RenderPDFPage(ctx context.Context, localPath string, page int) ([]byte, error) {
+	if page < 1 {
+		return nil, fmt.Errorf("invalid page number: %d", page)
+	}
+	return renderPDFPageScaled(ctx, localPath, page, 2048)
 }
 
 func runPDFInfo(ctx context.Context, p string) (string, error) {
@@ -45,6 +55,11 @@ func runPDFInfo(ctx context.Context, p string) (string, error) {
 
 // pdfMetadata は pdfinfo の出力を解析する。
 func pdfMetadata(out string) Metadata {
+	m, _ := parsePDFInfo(out)
+	return m
+}
+
+func parsePDFInfo(out string) (Metadata, int) {
 	fields := map[string]string{}
 	sc := bufio.NewScanner(strings.NewReader(out))
 	for sc.Scan() {
@@ -70,7 +85,11 @@ func pdfMetadata(out string) Metadata {
 			m.Published = t.Format("2006-01-02")
 		}
 	}
-	return m
+	pages := 0
+	if p, err := strconv.Atoi(fields["Pages"]); err == nil && p > 0 {
+		pages = p
+	}
+	return m, pages
 }
 
 func splitAny(s, seps string) []string {
@@ -83,17 +102,18 @@ func splitAny(s, seps string) []string {
 	return out
 }
 
-func renderFirstPage(ctx context.Context, p string) ([]byte, error) {
+func renderPDFPageScaled(ctx context.Context, p string, page, scaleTo int) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, pdfToolTimeout)
 	defer cancel()
-	dir, err := os.MkdirTemp("", "opds-cover-")
+	dir, err := os.MkdirTemp("", "opds-page-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	prefix := filepath.Join(dir, "cover")
-	cmd := exec.CommandContext(ctx, "pdftoppm", "-f", "1", "-l", "1", "-singlefile",
-		"-scale-to", "1200", "-jpeg", "-jpegopt", "quality=85", "--", p, prefix)
+	prefix := filepath.Join(dir, "page")
+	ps := strconv.Itoa(page)
+	cmd := exec.CommandContext(ctx, "pdftoppm", "-f", ps, "-l", ps, "-singlefile",
+		"-scale-to", strconv.Itoa(scaleTo), "-jpeg", "-jpegopt", "quality=85", "--", p, prefix)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

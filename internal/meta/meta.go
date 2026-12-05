@@ -26,10 +26,19 @@ type Metadata struct {
 	SeriesIndex *float64
 }
 
+// Page は EPUB 内の 1 ページ分の画像エントリ情報。
+type Page struct {
+	EntryPath string
+	MediaType string
+}
+
 // Book は抽出結果。Cover は画像ファイルのバイト列 (未検出なら nil)。
+// PageCount が 0 より大きい書籍は OPDS PSE によるページ単位の配信対象になる。
 type Book struct {
 	Metadata
-	Cover []byte
+	Cover     []byte
+	PageCount int
+	Pages     []Page
 }
 
 // MIME types.

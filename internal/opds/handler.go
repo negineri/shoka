@@ -1,6 +1,7 @@
 package opds
 
 import (
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +21,13 @@ import (
 
 // PageSize は 1 ページの件数。
 const PageSize = 50
+
+// pseFormats クエリパラメータで無変換配信を許可できる形式。
+var pseFormatMIMEs = map[string]string{
+	"jxl":  "image/jxl",
+	"webp": "image/webp",
+	"avif": "image/avif",
+}
 
 // Handler は OPDS カタログのハンドラ群。すべて認証済み (auth.UserFrom が非 nil) で呼ばれる前提。
 type Handler struct {
@@ -31,21 +40,22 @@ type Handler struct {
 // Register は mux に /opds 配下のルートを登録する。wrap には認証ミドルウェアを渡す。
 func (h *Handler) Register(mux *http.ServeMux, wrap func(http.Handler) http.Handler) {
 	routes := map[string]http.HandlerFunc{
-		"GET /opds":                  h.root,
-		"GET /opds/{$}":              h.root,
-		"GET /opds/recent":           h.recent,
-		"GET /opds/all":              h.all,
-		"GET /opds/search":           h.search,
-		"GET /opds/opensearch.xml":   h.openSearch,
-		"GET /opds/authors":          h.facets(library.FacetAuthor),
-		"GET /opds/authors/{id}":     h.facetBooks(library.FacetAuthor),
-		"GET /opds/series":           h.facets(library.FacetSeries),
-		"GET /opds/series/{id}":      h.facetBooks(library.FacetSeries),
-		"GET /opds/tags":             h.facets(library.FacetTag),
-		"GET /opds/tags/{id}":        h.facetBooks(library.FacetTag),
-		"GET /opds/books/{id}/file":  h.download,
-		"GET /opds/books/{id}/cover": h.cover(false),
-		"GET /opds/books/{id}/thumb": h.cover(true),
+		"GET /opds":                               h.root,
+		"GET /opds/{$}":                           h.root,
+		"GET /opds/recent":                        h.recent,
+		"GET /opds/all":                           h.all,
+		"GET /opds/search":                        h.search,
+		"GET /opds/opensearch.xml":                h.openSearch,
+		"GET /opds/authors":                       h.facets(library.FacetAuthor),
+		"GET /opds/authors/{id}":                  h.facetBooks(library.FacetAuthor),
+		"GET /opds/series":                        h.facets(library.FacetSeries),
+		"GET /opds/series/{id}":                   h.facetBooks(library.FacetSeries),
+		"GET /opds/tags":                          h.facets(library.FacetTag),
+		"GET /opds/tags/{id}":                     h.facetBooks(library.FacetTag),
+		"GET /opds/books/{id}/file":               h.download,
+		"GET /opds/books/{id}/cover":              h.cover(false),
+		"GET /opds/books/{id}/thumb":              h.cover(true),
+		"GET /opds/books/{id}/pages/{pageNumber}": h.pageImage,
 	}
 	for pattern, fn := range routes {
 		mux.Handle(pattern, wrap(fn))
@@ -53,6 +63,44 @@ func (h *Handler) Register(mux *http.ServeMux, wrap func(http.Handler) http.Hand
 }
 
 func (h *Handler) url(p string) string { return h.BaseURL + p }
+
+func (h *Handler) urlWithPSE(p, pseParam string) string {
+	if pseParam == "" {
+		return h.url(p)
+	}
+	sep := "?"
+	if strings.Contains(p, "?") {
+		sep = "&"
+	}
+	return h.url(p + sep + "pseFormats=" + pseParam)
+}
+
+func parsePSEFormats(r *http.Request) (param string, mimes map[string]bool) {
+	raw := r.URL.Query().Get("pseFormats")
+	if raw == "" {
+		return "", nil
+	}
+	seen := map[string]bool{}
+	var tokens []string
+	for _, part := range strings.Split(raw, ",") {
+		tok := strings.ToLower(strings.TrimSpace(part))
+		mime, ok := pseFormatMIMEs[tok]
+		if !ok || seen[tok] {
+			continue
+		}
+		seen[tok] = true
+		tokens = append(tokens, tok)
+		if mimes == nil {
+			mimes = map[string]bool{}
+		}
+		mimes[mime] = true
+	}
+	if len(tokens) == 0 {
+		return "", nil
+	}
+	sort.Strings(tokens)
+	return strings.Join(tokens, ","), mimes
+}
 
 func userID(r *http.Request) int64 { return auth.UserFrom(r.Context()).ID }
 
@@ -85,24 +133,25 @@ func (h *Handler) fail(w http.ResponseWriter, err error) {
 }
 
 // baseFeed は全フィード共通のリンク (self, start, search) を付ける。
-func (h *Handler) baseFeed(r *http.Request, id, title, kind string) *Feed {
+func (h *Handler) baseFeed(r *http.Request, id, title, kind, pf string) *Feed {
 	f := NewFeed("urn:shoka:"+id, title, time.Now())
 	f.Links = []Link{
 		{Rel: "self", Href: h.url(r.URL.RequestURI()), Type: kind},
-		{Rel: "start", Href: h.url("/opds"), Type: TypeNavigation, Title: h.Title},
-		{Rel: "search", Href: h.url("/opds/opensearch.xml"), Type: TypeOpenSearch},
-		{Rel: "search", Href: h.url("/opds/search?q={searchTerms}"), Type: TypeAcquisition},
+		{Rel: "start", Href: h.urlWithPSE("/opds", pf), Type: TypeNavigation, Title: h.Title},
+		{Rel: "search", Href: h.urlWithPSE("/opds/opensearch.xml", pf), Type: TypeOpenSearch},
+		{Rel: "search", Href: h.urlWithPSE("/opds/search?q={searchTerms}", pf), Type: TypeAcquisition},
 	}
 	return f
 }
 
 func (h *Handler) root(w http.ResponseWriter, r *http.Request) {
-	f := h.baseFeed(r, "root", h.Title, TypeNavigation)
+	pf, _ := parsePSEFormats(r)
+	f := h.baseFeed(r, "root", h.Title, TypeNavigation, pf)
 	f.Author = &Person{Name: auth.UserFrom(r.Context()).OPDSUsername}
 	nav := func(id, title, desc, href, rel string) Entry {
 		return Entry{ID: "urn:shoka:" + id, Title: title, Updated: f.Updated,
 			Content: &Text{Type: "text", Value: desc},
-			Links:   []Link{{Rel: rel, Href: h.url(href), Type: TypeAcquisition}}}
+			Links:   []Link{{Rel: rel, Href: h.urlWithPSE(href, pf), Type: TypeAcquisition}}}
 	}
 	navNav := func(id, title, desc, href string) Entry {
 		e := nav(id, title, desc, href, "subsection")
@@ -137,10 +186,11 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) openSearch(w http.ResponseWriter, r *http.Request) {
+	pf, _ := parsePSEFormats(r)
 	d := OpenSearchDescription{Xmlns: "http://a9.com/-/spec/opensearch/1.1/", ShortName: h.Title,
 		Description: "タイトル・著者・シリーズで検索", InputEncoding: "UTF-8", OutputEncoding: "UTF-8"}
 	d.URL.Type = TypeAcquisition
-	d.URL.Template = h.url("/opds/search?q={searchTerms}")
+	d.URL.Template = h.urlWithPSE("/opds/search?q={searchTerms}", pf)
 	h.write(w, TypeOpenSearch, d)
 }
 
@@ -154,18 +204,23 @@ func (h *Handler) facets(kind library.FacetKind) http.HandlerFunc {
 	fm := facetMeta[kind]
 	return func(w http.ResponseWriter, r *http.Request) {
 		p := page(r)
+		pf, _ := parsePSEFormats(r)
 		items, total, err := h.Lib.ListFacets(r.Context(), userID(r), kind, PageSize, (p-1)*PageSize)
 		if err != nil {
 			h.fail(w, err)
 			return
 		}
-		f := h.baseFeed(r, fm.path, fm.title, TypeNavigation)
-		h.paginate(f, "/opds/"+fm.path, nil, p, total, TypeNavigation)
+		f := h.baseFeed(r, fm.path, fm.title, TypeNavigation, pf)
+		q := url.Values{}
+		if pf != "" {
+			q.Set("pseFormats", pf)
+		}
+		h.paginate(f, "/opds/"+fm.path, q, p, total, TypeNavigation)
 		for _, it := range items {
 			f.Entries = append(f.Entries, Entry{
 				ID: fmt.Sprintf("urn:shoka:%s:%d", fm.path, it.ID), Title: it.Name, Updated: f.Updated,
 				Content: &Text{Type: "text", Value: fmt.Sprintf("%d 冊", it.Count)},
-				Links: []Link{{Rel: "subsection", Href: h.url(fmt.Sprintf("/opds/%s/%d", fm.path, it.ID)),
+				Links: []Link{{Rel: "subsection", Href: h.urlWithPSE(fmt.Sprintf("/opds/%s/%d", fm.path, it.ID), pf),
 					Type: TypeAcquisition, Count: it.Count}},
 			})
 		}
@@ -228,25 +283,29 @@ func (h *Handler) paginate(f *Feed, basePath string, q url.Values, p, total int,
 
 func (h *Handler) bookList(w http.ResponseWriter, r *http.Request, id, title string, filter library.BookFilter, order library.Order) {
 	p := page(r)
+	pf, _ := parsePSEFormats(r)
 	books, total, err := h.Lib.ListBooks(r.Context(), userID(r), filter, order, PageSize, (p-1)*PageSize)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	f := h.baseFeed(r, id, title, TypeAcquisition)
-	f.Links = append(f.Links, Link{Rel: "up", Href: h.url("/opds"), Type: TypeNavigation})
+	f := h.baseFeed(r, id, title, TypeAcquisition, pf)
+	f.Links = append(f.Links, Link{Rel: "up", Href: h.urlWithPSE("/opds", pf), Type: TypeNavigation})
 	q := url.Values{}
 	if filter.Query != "" {
 		q.Set("q", filter.Query)
 	}
+	if pf != "" {
+		q.Set("pseFormats", pf)
+	}
 	h.paginate(f, r.URL.Path, q, p, total, TypeAcquisition)
 	for _, b := range books {
-		f.Entries = append(f.Entries, h.bookEntry(b))
+		f.Entries = append(f.Entries, h.bookEntry(b, pf))
 	}
 	h.write(w, TypeAcquisition, f)
 }
 
-func (h *Handler) bookEntry(b *library.Book) Entry {
+func (h *Handler) bookEntry(b *library.Book, pf string) Entry {
 	e := Entry{
 		ID:        "urn:uuid:" + b.ID,
 		Title:     b.Title,
@@ -256,7 +315,7 @@ func (h *Handler) bookEntry(b *library.Book) Entry {
 		Issued:    b.Published,
 	}
 	for _, a := range b.Authors {
-		e.Authors = append(e.Authors, Person{Name: a.Name, URI: h.url(fmt.Sprintf("/opds/authors/%d", a.ID))})
+		e.Authors = append(e.Authors, Person{Name: a.Name, URI: h.urlWithPSE(fmt.Sprintf("/opds/authors/%d", a.ID), pf)})
 	}
 	for _, t := range b.Tags {
 		e.Categories = append(e.Categories, Category{Term: t.Name, Label: t.Name})
@@ -275,6 +334,21 @@ func (h *Handler) bookEntry(b *library.Book) Entry {
 	base := "/opds/books/" + b.ID
 	e.Links = append(e.Links, Link{Rel: RelAcquisition, Href: h.url(base + "/file"), Type: b.MIME,
 		Title: path.Base(b.RelPath), Length: b.Size})
+	if b.PageCount > 0 {
+		stream := Link{
+			Rel:      RelStream,
+			Href:     h.urlWithPSE(base+"/pages/{pageNumber}", pf),
+			Type:     "image/jpeg",
+			PSECount: b.PageCount,
+		}
+		if b.LastReadPage > 0 {
+			stream.PSELastRead = b.LastReadPage
+			if b.LastReadAt != nil {
+				stream.PSELastReadDate = b.LastReadAt.UTC().Format(time.RFC3339)
+			}
+		}
+		e.Links = append(e.Links, stream)
+	}
 	if b.HasCover {
 		v := "?v=" + strconv.FormatInt(b.UpdatedAt.Unix(), 10)
 		e.Links = append(e.Links,
@@ -282,10 +356,47 @@ func (h *Handler) bookEntry(b *library.Book) Entry {
 			Link{Rel: RelThumbnail, Href: h.url(base + "/thumb" + v), Type: "image/jpeg"})
 	}
 	if b.Series != nil {
-		e.Links = append(e.Links, Link{Rel: "related", Href: h.url(fmt.Sprintf("/opds/series/%d", b.Series.ID)),
+		e.Links = append(e.Links, Link{Rel: "related", Href: h.urlWithPSE(fmt.Sprintf("/opds/series/%d", b.Series.ID), pf),
 			Type: TypeAcquisition, Title: b.Series.Name})
 	}
 	return e
+}
+
+func (h *Handler) pageImage(w http.ResponseWriter, r *http.Request) {
+	pageNum, err := strconv.Atoi(r.PathValue("pageNumber"))
+	if err != nil || pageNum < 0 {
+		http.NotFound(w, r)
+		return
+	}
+	uid := userID(r)
+	b, err := h.Lib.GetBook(r.Context(), uid, r.PathValue("id"))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if b.PageCount <= 0 || pageNum >= b.PageCount {
+		http.NotFound(w, r)
+		return
+	}
+	_, passthrough := parsePSEFormats(r)
+	pg, err := h.Lib.GetPage(r.Context(), uid, b, pageNum, passthrough)
+	if err != nil {
+		if errors.Is(err, library.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.Logger.Warn("get page", "book", b.ID, "page", pageNum, "err", err)
+		http.Error(w, "failed to load page", http.StatusBadGateway)
+		return
+	}
+	if r.Method == http.MethodGet {
+		if err := h.Lib.UpdateLastRead(r.Context(), uid, b.ID, pageNum+1); err != nil {
+			h.Logger.Warn("update last read", "book", b.ID, "page", pageNum+1, "err", err)
+		}
+	}
+	w.Header().Set("Content-Type", pg.ContentType)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	http.ServeContent(w, r, "", b.MTime, bytes.NewReader(pg.Data))
 }
 
 func (h *Handler) download(w http.ResponseWriter, r *http.Request) {

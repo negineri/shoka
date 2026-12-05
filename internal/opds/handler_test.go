@@ -7,12 +7,14 @@ import (
 	"encoding/xml"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -199,5 +201,205 @@ func TestContentDisposition(t *testing.T) {
 	want := `attachment; filename="a;b ___.pdf"; filename*=UTF-8''a%3Bb%20%22%E6%9C%AC%22.pdf`
 	if got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+// 4x4 赤単色の最小 JPEG XL バイト列。
+var testJXL = []byte{
+	0xff, 0x0a, 0x18, 0x90, 0x01, 0x00, 0x13, 0x88, 0x02, 0x00, 0xc0, 0x00,
+	0xb5, 0x9f, 0x20, 0x00, 0x00, 0x15, 0x2a, 0xa3, 0x8c, 0x1b, 0xbc, 0x9c,
+	0xeb, 0xf9, 0xf2, 0x43, 0x87, 0xc5, 0xb4, 0x8d, 0xeb, 0x0c, 0x6d, 0xb5,
+	0x6d, 0x61, 0x09, 0x63, 0xb3, 0xbd, 0x30, 0x48, 0x48, 0x38, 0x83, 0x8d,
+	0x8b, 0x04, 0xdf, 0x9c, 0xa5, 0x91, 0x69, 0x06, 0x24, 0xa2, 0x92, 0x04,
+}
+
+func writeFixedEPUB(t *testing.T, p, title string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name string, data []byte) { w, _ := zw.Create(name); w.Write(data) }
+	var p0 bytes.Buffer
+	png.Encode(&p0, image.NewRGBA(image.Rect(0, 0, 8, 8)))
+	add("META-INF/container.xml", []byte(`<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>`))
+	add("c.opf", fmt.Appendf(nil, `<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+ <dc:title>%s</dc:title><dc:creator>Manga Author</dc:creator>
+ <meta name="calibre:series" content="MangaSeries"/>
+ <meta property="rendition:layout">pre-paginated</meta>
+</metadata>
+<manifest>
+ <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+ <item id="p2" href="p2.xhtml" media-type="application/xhtml+xml"/>
+ <item id="i1" href="i1.png" media-type="image/png" properties="cover-image"/>
+ <item id="i2" href="i2.jxl" media-type="image/jxl"/>
+</manifest>
+<spine><itemref idref="p1"/><itemref idref="p2"/></spine></package>`, title))
+	add("p1.xhtml", []byte(`<html><body><img src="i1.png"/></body></html>`))
+	add("p2.xhtml", []byte(`<html><body><img src="i2.jxl"/></body></html>`))
+	add("i1.png", p0.Bytes())
+	add("i2.jxl", testJXL)
+	zw.Close()
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	os.WriteFile(p, buf.Bytes(), 0o644)
+	return p0.Bytes()
+}
+
+func TestOPDSPSEAndFormatsPropagation(t *testing.T) {
+	ctx := context.Background()
+	d, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	box, _ := crypto.New(bytes.Repeat([]byte{3}, 32))
+	lib, err := library.NewService(library.Options{Store: library.NewStore(d), Box: box, DataDir: t.TempDir(),
+		Dial: func(ctx context.Context, c smbfs.Config) (smbfs.FS, error) { return smbfs.LocalFS{Root: c.Host}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := auth.NewStore(d)
+	alice, _ := as.UpsertUser(ctx, "sub-alice", "", "", "alice")
+	alicePW, _ := as.CreateAppPassword(ctx, alice.ID, "")
+	bob, _ := as.UpsertUser(ctx, "sub-bob", "", "", "bob")
+	bobPW, _ := as.CreateAppPassword(ctx, bob.ID, "")
+
+	dir := t.TempDir()
+	p0PNG := writeFixedEPUB(t, filepath.Join(dir, "manga.epub"), "Manga Book")
+	writeEPUB(t, filepath.Join(dir, "novel.epub"), "Novel Book", "Novelist")
+	id, _ := lib.CreateSource(ctx, &library.Source{UserID: alice.ID, Name: "s", Host: dir, Share: "s", SMBUser: "u", Enabled: true})
+	enc, _ := lib.SealPassword(id, "pw")
+	lib.SetSourcePassword(ctx, alice.ID, id, enc)
+	src, _ := lib.GetSource(ctx, alice.ID, id)
+	if _, err := lib.ScanSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	ba := &auth.BasicAuth{Store: as, Limiter: auth.NewRateLimiter(100, 0), Realm: "OPDS"}
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	(&Handler{Lib: lib, BaseURL: srv.URL, Title: "Test", Logger: slog.New(slog.DiscardHandler)}).Register(mux, ba.Wrap)
+
+	fx := &fixture{srv: srv, pw: map[string]string{"alice": alicePW, "bob": bobPW}}
+
+	// 1. pseFormats の正規化と全リンクへの引き継ぎ。
+	rootBody, _ := io.ReadAll(fx.get(t, "alice", "/opds?pseFormats=WebP,bogus,jxl,jxl").Body)
+	rootXML := string(rootBody)
+	if !strings.Contains(rootXML, `xmlns:pse="http://vaemendis.net/opds-pse/ns"`) {
+		t.Error("missing xmlns:pse")
+	}
+	for _, want := range []string{
+		`/opds?pseFormats=jxl,webp`,
+		`/opds/opensearch.xml?pseFormats=jxl,webp`,
+		`/opds/search?q={searchTerms}&amp;pseFormats=jxl,webp`,
+		`/opds/recent?pseFormats=jxl,webp`,
+		`/opds/all?pseFormats=jxl,webp`,
+		`/opds/authors?pseFormats=jxl,webp`,
+		`/opds/series?pseFormats=jxl,webp`,
+		`/opds/tags?pseFormats=jxl,webp`,
+	} {
+		if !strings.Contains(rootXML, want) {
+			t.Errorf("root feed missing %q", want)
+		}
+	}
+	var rootFeed Feed
+	if err := xml.Unmarshal(rootBody, &rootFeed); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range rootFeed.Links {
+		if l.Rel != "self" && strings.Contains(l.Href, "bogus") {
+			t.Errorf("unknown pseFormats token leaked into link %q: %s", l.Rel, l.Href)
+		}
+	}
+	for _, e := range rootFeed.Entries {
+		for _, l := range e.Links {
+			if strings.Contains(l.Href, "bogus") {
+				t.Errorf("unknown pseFormats token leaked into entry %q: %s", e.Title, l.Href)
+			}
+		}
+	}
+
+	osBody, _ := io.ReadAll(fx.get(t, "alice", "/opds/opensearch.xml?pseFormats=jxl").Body)
+	if !strings.Contains(string(osBody), `/opds/search?q={searchTerms}&amp;pseFormats=jxl`) {
+		t.Errorf("opensearch missing pseFormats: %s", osBody)
+	}
+
+	authorsBody, _ := io.ReadAll(fx.get(t, "alice", "/opds/authors?pseFormats=jxl").Body)
+	if !strings.Contains(string(authorsBody), `?pseFormats=jxl`) {
+		t.Errorf("authors feed missing pseFormats: %s", authorsBody)
+	}
+
+	// 2. /opds/all?pseFormats=jxl で固定レイアウト EPUB のみに pse:stream が付く。
+	allBody, _ := io.ReadAll(fx.get(t, "alice", "/opds/all?pseFormats=jxl").Body)
+	allXML := string(allBody)
+	var allFeed Feed
+	if err := xml.Unmarshal(allBody, &allFeed); err != nil {
+		t.Fatal(err)
+	}
+	var mangaID, streamHref string
+	for _, e := range allFeed.Entries {
+		hasStream := false
+		for _, l := range e.Links {
+			if l.Rel == RelStream {
+				hasStream = true
+				streamHref = l.Href
+			}
+		}
+		if e.Title == "Manga Book" {
+			mangaID = strings.TrimPrefix(e.ID, "urn:uuid:")
+			if !hasStream {
+				t.Fatal("Manga Book missing pse:stream link")
+			}
+		} else if hasStream {
+			t.Errorf("non-PSE book %q unexpectedly has pse:stream", e.Title)
+		}
+	}
+	if !strings.HasSuffix(streamHref, "/opds/books/"+mangaID+"/pages/{pageNumber}?pseFormats=jxl") {
+		t.Errorf("stream href = %q", streamHref)
+	}
+	if !strings.Contains(allXML, `pse:count="2"`) {
+		t.Errorf("missing pse:count=2 in %s", allXML)
+	}
+
+	// 3. ページ 0 (PNG) は常に無変換。
+	res0 := fx.get(t, "alice", "/opds/books/"+mangaID+"/pages/0")
+	body0, _ := io.ReadAll(res0.Body)
+	if res0.StatusCode != 200 || res0.Header.Get("Content-Type") != "image/png" || !bytes.Equal(body0, p0PNG) {
+		t.Fatalf("page 0: status=%d ct=%q len=%d", res0.StatusCode, res0.Header.Get("Content-Type"), len(body0))
+	}
+
+	// 4. ページ 1 (JXL) は pseFormats=jxl で無変換、無指定・未知値では JPEG に変換。
+	res1Raw := fx.get(t, "alice", "/opds/books/"+mangaID+"/pages/1?pseFormats=jxl")
+	body1Raw, _ := io.ReadAll(res1Raw.Body)
+	if res1Raw.StatusCode != 200 || res1Raw.Header.Get("Content-Type") != "image/jxl" || !bytes.Equal(body1Raw, testJXL) {
+		t.Fatalf("page 1 raw jxl: status=%d ct=%q len=%d", res1Raw.StatusCode, res1Raw.Header.Get("Content-Type"), len(body1Raw))
+	}
+	if _, err := exec.LookPath("djxl"); err == nil {
+		for _, q := range []string{"", "?pseFormats=unknown"} {
+			res1 := fx.get(t, "alice", "/opds/books/"+mangaID+"/pages/1"+q)
+			body1, _ := io.ReadAll(res1.Body)
+			if res1.StatusCode != 200 || res1.Header.Get("Content-Type") != "image/jpeg" {
+				t.Fatalf("page 1 converted (%q): status=%d ct=%q", q, res1.StatusCode, res1.Header.Get("Content-Type"))
+			}
+			if _, err := jpeg.Decode(bytes.NewReader(body1)); err != nil {
+				t.Errorf("page 1 converted (%q) not valid jpeg: %v", q, err)
+			}
+		}
+	}
+
+	// 5. ページ取得後に pse:lastRead="2" (1 始まり) と pse:lastReadDate が反映される。
+	afterBody, _ := io.ReadAll(fx.get(t, "alice", "/opds/all").Body)
+	if !strings.Contains(string(afterBody), `pse:lastRead="2"`) || !strings.Contains(string(afterBody), `pse:lastReadDate="`) {
+		t.Errorf("missing pse:lastRead=2 after reading page 1: %s", afterBody)
+	}
+
+	// 6. 範囲外・不正番号・他ユーザーは 404。
+	for _, p := range []string{"-1", "2", "abc"} {
+		if res := fx.get(t, "alice", "/opds/books/"+mangaID+"/pages/"+p); res.StatusCode != 404 {
+			t.Errorf("invalid page %s: %d", p, res.StatusCode)
+		}
+	}
+	if res := fx.get(t, "bob", "/opds/books/"+mangaID+"/pages/0"); res.StatusCode != 404 {
+		t.Errorf("bob accessing alice's page: %d", res.StatusCode)
 	}
 }
