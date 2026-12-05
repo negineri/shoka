@@ -1,7 +1,7 @@
 # 本番運用の例。HTTPS 終端はリバースプロキシ (Caddy / nginx / Traefik 等) で行う想定。
 services:
   shoka:
-    image: ghcr.io/negineri/shoka:latest
+    image: ghcr.io/negineri/shoka:0.1
     build: .
     restart: unless-stopped
     ports:
