@@ -243,8 +243,8 @@ func (s *Service) Run(ctx context.Context, interval time.Duration) {
 
 func (s *Service) scanAndRecord(ctx context.Context, src *Source) {
 	start := time.Now()
-	stats, err := s.ScanSource(ctx, src)
-	status, msg := "ok", ""
+	stats, err := s.safeScan(ctx, src)
+	var status, msg string
 	if err != nil {
 		status, msg = "error", err.Error()
 		s.log.Warn("scan failed", "source", src.ID, "user", src.UserID, "err", err)
@@ -255,6 +255,17 @@ func (s *Service) scanAndRecord(ctx context.Context, src *Source) {
 	if err := s.SetScanResult(context.WithoutCancel(ctx), src.ID, status, msg); err != nil {
 		s.log.Error("record scan result", "err", err)
 	}
+}
+
+// safeScan は ScanSource の panic を回復する。SMB サーバーはユーザーが任意に登録できるため、
+// 不正な応答でサーバー全体が停止しないようにする。
+func (s *Service) safeScan(ctx context.Context, src *Source) (stats ScanStats, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("scan panicked: %v", r)
+		}
+	}()
+	return s.ScanSource(ctx, src)
 }
 
 // ScanStats はスキャン結果の件数。
@@ -330,7 +341,14 @@ func (s *Service) ScanSource(ctx context.Context, src *Source) (ScanStats, error
 		go func() {
 			defer wg.Done()
 			defer func() { <-s.sem }()
-			err := s.indexFile(ctx, fs, src, j.entry, j.mime, j.id)
+			err := func() (err error) {
+				defer func() {
+					if r := recover(); r != nil {
+						err = fmt.Errorf("panic: %v", r)
+					}
+				}()
+				return s.indexFile(ctx, fs, src, j.entry, j.mime, j.id)
+			}()
 			mu.Lock()
 			defer mu.Unlock()
 			switch {

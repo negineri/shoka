@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hirochachacha/go-smb2"
+	"github.com/cloudsoda/go-smb2"
 )
 
 // File はライブラリ内のファイル。http.ServeContent と archive/zip の両方で使える。
@@ -95,32 +95,33 @@ func DialSMB(ctx context.Context, c Config) (FS, error) {
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	addr := net.JoinHostPort(c.Host, strconv.Itoa(port))
 	var nd net.Dialer
-	conn, err := nd.DialContext(dialCtx, "tcp", net.JoinHostPort(c.Host, strconv.Itoa(port)))
+	conn, err := nd.DialContext(dialCtx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
 	d := &smb2.Dialer{Initiator: &smb2.NTLMInitiator{User: c.User, Password: c.Password, Domain: c.Domain}}
-	sess, err := d.DialContext(dialCtx, conn)
+	sess, err := d.DialConn(dialCtx, conn, addr)
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, fmt.Errorf("login: %w", err)
 	}
 	share, err := sess.Mount(c.Share)
 	if err != nil {
-		sess.Logoff()
-		conn.Close()
+		_ = sess.Logoff()
+		_ = conn.Close()
 		return nil, fmt.Errorf("mount %q: %w", c.Share, err)
 	}
 	s := &smbFS{conn: conn, sess: sess, share: share, base: base}
 	if base != "" {
 		st, err := share.Stat(base)
 		if err != nil {
-			s.Close()
+			_ = s.Close()
 			return nil, fmt.Errorf("base path: %w", err)
 		}
 		if !st.IsDir() {
-			s.Close()
+			_ = s.Close()
 			return nil, fmt.Errorf("base path %q is not a directory", base)
 		}
 	}
@@ -185,9 +186,7 @@ func (s *smbFS) Open(rel string) (File, error) {
 }
 
 func (s *smbFS) Close() error {
-	s.share.Umount()
-	s.sess.Logoff()
-	return s.conn.Close()
+	return errors.Join(s.share.Umount(), s.sess.Logoff(), s.conn.Close())
 }
 
 // LocalFS はローカルディレクトリを FS として扱う (テスト・開発用)。
