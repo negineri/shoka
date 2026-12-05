@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1](https://github.com/negineri/shoka/compare/v0.1.0...v0.1.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **smb:** ignore net.ErrClosed from conn.Close after Logoff ([8dc0dc2](https://github.com/negineri/shoka/commit/8dc0dc2ea238b92dc81736f1fa054f4d1c9ad017))
+* **smb:** ignore net.ErrClosed from conn.Close after Logoff ([d4def20](https://github.com/negineri/shoka/commit/d4def2020ef9724ece01996b5cdd8f579e1fd206))
+
 ## 0.1.0 (2026-12-05)
 
 
