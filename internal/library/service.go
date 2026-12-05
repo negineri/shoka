@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/negineri/opds-server/internal/crypto"
-	"github.com/negineri/opds-server/internal/meta"
-	"github.com/negineri/opds-server/internal/smbfs"
+	"github.com/negineri/shoka/internal/crypto"
+	"github.com/negineri/shoka/internal/meta"
+	"github.com/negineri/shoka/internal/smbfs"
 )
 
 // Service は書庫の操作 (スキャン、書籍ファイルの取得、表紙) をまとめる。

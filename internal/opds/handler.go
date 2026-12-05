@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/negineri/opds-server/internal/auth"
-	"github.com/negineri/opds-server/internal/library"
+	"github.com/negineri/shoka/internal/auth"
+	"github.com/negineri/shoka/internal/library"
 )
 
 // PageSize は 1 ページの件数。
@@ -86,7 +86,7 @@ func (h *Handler) fail(w http.ResponseWriter, err error) {
 
 // baseFeed は全フィード共通のリンク (self, start, search) を付ける。
 func (h *Handler) baseFeed(r *http.Request, id, title, kind string) *Feed {
-	f := NewFeed("urn:opds-server:"+id, title, time.Now())
+	f := NewFeed("urn:shoka:"+id, title, time.Now())
 	f.Links = []Link{
 		{Rel: "self", Href: h.url(r.URL.RequestURI()), Type: kind},
 		{Rel: "start", Href: h.url("/opds"), Type: TypeNavigation, Title: h.Title},
@@ -100,7 +100,7 @@ func (h *Handler) root(w http.ResponseWriter, r *http.Request) {
 	f := h.baseFeed(r, "root", h.Title, TypeNavigation)
 	f.Author = &Person{Name: auth.UserFrom(r.Context()).OPDSUsername}
 	nav := func(id, title, desc, href, rel string) Entry {
-		return Entry{ID: "urn:opds-server:" + id, Title: title, Updated: f.Updated,
+		return Entry{ID: "urn:shoka:" + id, Title: title, Updated: f.Updated,
 			Content: &Text{Type: "text", Value: desc},
 			Links:   []Link{{Rel: rel, Href: h.url(href), Type: TypeAcquisition}}}
 	}
@@ -163,7 +163,7 @@ func (h *Handler) facets(kind library.FacetKind) http.HandlerFunc {
 		h.paginate(f, "/opds/"+fm.path, nil, p, total, TypeNavigation)
 		for _, it := range items {
 			f.Entries = append(f.Entries, Entry{
-				ID: fmt.Sprintf("urn:opds-server:%s:%d", fm.path, it.ID), Title: it.Name, Updated: f.Updated,
+				ID: fmt.Sprintf("urn:shoka:%s:%d", fm.path, it.ID), Title: it.Name, Updated: f.Updated,
 				Content: &Text{Type: "text", Value: fmt.Sprintf("%d 冊", it.Count)},
 				Links: []Link{{Rel: "subsection", Href: h.url(fmt.Sprintf("/opds/%s/%d", fm.path, it.ID)),
 					Type: TypeAcquisition, Count: it.Count}},

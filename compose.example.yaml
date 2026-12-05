@@ -1,19 +1,19 @@
 # 本番運用の例。HTTPS 終端はリバースプロキシ (Caddy / nginx / Traefik 等) で行う想定。
 services:
-  opds:
-    image: ghcr.io/negineri/opds-server:latest
+  shoka:
+    image: ghcr.io/negineri/shoka:latest
     build: .
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
-      - opds-data:/data
+      - shoka-data:/data
     environment:
-      BASE_URL: https://opds.example.com
+      BASE_URL: https://shoka.example.com
       # openssl rand -base64 32 で生成。紛失すると保存済みの SMB パスワードを復号できなくなる。
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY}
       OIDC_ISSUER: https://idp.example.com/realms/home
-      OIDC_CLIENT_ID: opds-server
+      OIDC_CLIENT_ID: shoka
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?set OIDC_CLIENT_SECRET}
       ALLOWED_EMAILS: alice@example.com,bob@example.com
       # ALLOWED_GROUPS: opds-users
@@ -21,4 +21,4 @@ services:
       SMB_ALLOWED_HOSTS: nas.home.arpa
       TRUST_PROXY_HEADERS: "true"
 volumes:
-  opds-data:
+  shoka-data:

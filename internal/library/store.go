@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/negineri/opds-server/internal/meta"
+	"github.com/negineri/shoka/internal/meta"
 )
 
 // ErrNotFound は対象が存在しない (または他ユーザーのもの)。

@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/negineri/opds-server/internal/auth"
-	"github.com/negineri/opds-server/internal/library"
-	"github.com/negineri/opds-server/internal/smbfs"
+	"github.com/negineri/shoka/internal/auth"
+	"github.com/negineri/shoka/internal/library"
+	"github.com/negineri/shoka/internal/smbfs"
 )
 
 //go:embed templates/*.html

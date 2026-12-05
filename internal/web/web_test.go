@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/negineri/opds-server/internal/auth"
-	"github.com/negineri/opds-server/internal/crypto"
-	"github.com/negineri/opds-server/internal/db"
-	"github.com/negineri/opds-server/internal/library"
-	"github.com/negineri/opds-server/internal/smbfs"
+	"github.com/negineri/shoka/internal/auth"
+	"github.com/negineri/shoka/internal/crypto"
+	"github.com/negineri/shoka/internal/db"
+	"github.com/negineri/shoka/internal/library"
+	"github.com/negineri/shoka/internal/smbfs"
 )
 
 type fixture struct {

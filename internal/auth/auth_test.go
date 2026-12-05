@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/negineri/opds-server/internal/db"
+	"github.com/negineri/shoka/internal/db"
 )
 
 func newStore(t *testing.T) *Store {

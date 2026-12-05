@@ -1,4 +1,4 @@
-// Command opds-server は SMB 上の電子書籍をユーザー毎に OPDS で配信するサーバー。
+// Command shoka (書架) は SMB 上の電子書籍をユーザー毎に OPDS で配信するサーバー。
 package main
 
 import (
@@ -13,13 +13,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/negineri/opds-server/internal/auth"
-	"github.com/negineri/opds-server/internal/config"
-	"github.com/negineri/opds-server/internal/crypto"
-	"github.com/negineri/opds-server/internal/db"
-	"github.com/negineri/opds-server/internal/library"
-	"github.com/negineri/opds-server/internal/opds"
-	"github.com/negineri/opds-server/internal/web"
+	"github.com/negineri/shoka/internal/auth"
+	"github.com/negineri/shoka/internal/config"
+	"github.com/negineri/shoka/internal/crypto"
+	"github.com/negineri/shoka/internal/db"
+	"github.com/negineri/shoka/internal/library"
+	"github.com/negineri/shoka/internal/opds"
+	"github.com/negineri/shoka/internal/web"
 )
 
 func main() {
@@ -47,7 +47,7 @@ func run() error {
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return err
 	}
-	database, err := db.Open(ctx, filepath.Join(cfg.DataDir, "opds.db"))
+	database, err := db.Open(ctx, filepath.Join(cfg.DataDir, "shoka.db"))
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -91,7 +91,7 @@ func run() error {
 		Store:      authStore,
 		Limiter:    auth.NewRateLimiter(20, 10*time.Minute),
 		TrustProxy: cfg.TrustProxyHeaders,
-		Realm:      "OPDS",
+		Realm:      "Shoka",
 		Logger:     logger,
 	}
 
@@ -103,7 +103,7 @@ func run() error {
 		}
 		w.Write([]byte("ok"))
 	})
-	(&opds.Handler{Lib: lib, BaseURL: cfg.BaseURL.String(), Title: "OPDS Server", Logger: logger}).Register(mux, basic.Wrap)
+	(&opds.Handler{Lib: lib, BaseURL: cfg.BaseURL.String(), Title: "Shoka", Logger: logger}).Register(mux, basic.Wrap)
 	webHandler := &web.Handler{Auth: authStore, Lib: lib, Sessions: sessions, OIDC: oidcHandler,
 		BaseURL: cfg.BaseURL.String(), Logger: logger}
 	if err := webHandler.Register(mux); err != nil {

@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
-	"github.com/negineri/opds-server/internal/crypto"
+	"github.com/negineri/shoka/internal/crypto"
 )
 
 // fakeIdP は最小限の OIDC プロバイダ。認可エンドポイントはテストが直接 URL を解析して代替する。

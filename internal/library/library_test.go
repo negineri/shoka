@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/negineri/opds-server/internal/crypto"
-	"github.com/negineri/opds-server/internal/db"
-	"github.com/negineri/opds-server/internal/smbfs"
+	"github.com/negineri/shoka/internal/crypto"
+	"github.com/negineri/shoka/internal/db"
+	"github.com/negineri/shoka/internal/smbfs"
 )
 
 func writeEPUB(t *testing.T, p, title, author, series string, idx int, withCover bool) {

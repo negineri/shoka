@@ -1,4 +1,4 @@
-# opds-server
+# Shoka
 
 SMB 共有に保存した電子書籍 (EPUB / PDF) を、ユーザー毎に OPDS 1.2 カタログとして配信するサーバーです。iOS の ComicShare での利用を想定しています。
 
@@ -18,14 +18,14 @@ SMB 共有に保存した電子書籍 (EPUB / PDF) を、ユーザー毎に OPDS
 
 データは `DATA_DIR` 配下に保存されます。
 
-- `opds.db`: SQLite (ユーザー、セッション、アプリパスワードのハッシュ、ソース設定、書籍メタデータ)
+- `shoka.db`: SQLite (ユーザー、セッション、アプリパスワードのハッシュ、ソース設定、書籍メタデータ)
 - `covers/<user_id>/`: 表紙とサムネイルのキャッシュ
 
 ## 設定 (環境変数)
 
 | 変数 | 必須 | 既定値 | 説明 |
 | --- | --- | --- | --- |
-| `BASE_URL` | ✓ | | 外部から見た URL (例: `https://opds.example.com`)。https なら Cookie に Secure を付与 |
+| `BASE_URL` | ✓ | | 外部から見た URL (例: `https://shoka.example.com`)。https なら Cookie に Secure を付与 |
 | `SECRET_KEY` | ✓ | | 32 byte の base64 (`openssl rand -base64 32`)。SMB パスワードの暗号化に使用。**紛失すると登録済みソースのパスワードを再入力する必要があります** |
 | `OIDC_ISSUER` | ✓ | | OIDC Issuer URL |
 | `OIDC_CLIENT_ID` | ✓ | | クライアント ID |
@@ -56,7 +56,7 @@ docker compose -f compose.example.yaml up -d --build
 PDF のメタデータ抽出と表紙生成に poppler-utils (`pdfinfo`, `pdftoppm`) を使います。Docker イメージには同梱済みです。ローカルで直接動かす場合はインストールしてください。
 
 ```bash
-go run ./cmd/opds-server
+go run ./cmd/shoka
 ```
 
 ## 使い方

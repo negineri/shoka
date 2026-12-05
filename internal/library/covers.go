@@ -6,7 +6,7 @@ import (
 	"strconv"
 
 	"github.com/google/uuid"
-	"github.com/negineri/opds-server/internal/meta"
+	"github.com/negineri/shoka/internal/meta"
 )
 
 // Covers は表紙とサムネイルのディスクキャッシュ。

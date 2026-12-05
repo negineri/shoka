@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
-	"github.com/negineri/opds-server/internal/crypto"
+	"github.com/negineri/shoka/internal/crypto"
 	"golang.org/x/oauth2"
 )
 
@@ -44,7 +44,7 @@ type OIDC struct {
 	provider *oidc.Provider
 }
 
-const flowCookieName = "opds_oidc_flow"
+const flowCookieName = "shoka_oidc_flow"
 
 type flowState struct {
 	State    string    `json:"s"`

@@ -1,4 +1,4 @@
-module github.com/negineri/opds-server
+module github.com/negineri/shoka
 
 go 1.26.0
 

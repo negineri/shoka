@@ -1,5 +1,5 @@
 /data/
-/opds-server
+/shoka
 *.db
 *.db-*
 .env

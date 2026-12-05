@@ -149,7 +149,7 @@ func (b *BasicAuth) challenge(w http.ResponseWriter) {
 }
 
 // SessionCookieName はブラウザセッションの Cookie 名。
-const SessionCookieName = "opds_session"
+const SessionCookieName = "shoka_session"
 
 // Sessions はブラウザセッションのミドルウェア。
 type Sessions struct {
