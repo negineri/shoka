@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0](https://github.com/negineri/shoka/compare/v0.2.0...v0.3.0) (2026-12-05)
+
+
+### Features
+
+* **opds:** serve cover and thumbnail links for series, authors, and tags ([0daf5cf](https://github.com/negineri/shoka/commit/0daf5cf673ddf6e3cb5b1fa1718b8530ad8e9082))
+* **opds:** serve cover and thumbnail links for series, authors, and tags ([e29c2dc](https://github.com/negineri/shoka/commit/e29c2dcfff1638dd81f570649d1ca422c89fd283))
+
 ## [0.2.0](https://github.com/negineri/shoka/compare/v0.1.2...v0.2.0) (2026-12-05)
 
 
