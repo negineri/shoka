@@ -167,6 +167,36 @@ func TestSessionsRequireCSRF(t *testing.T) {
 	}
 }
 
+func TestSessionsCookie(t *testing.T) {
+	for _, secure := range []bool{false, true} {
+		m := &Sessions{Secure: secure, TTL: time.Hour}
+
+		w := httptest.NewRecorder()
+		m.SetCookie(w, "tok")
+		cookies := w.Result().Cookies()
+		if len(cookies) != 1 {
+			t.Fatalf("SetCookie (secure=%v): got %d cookies, want 1", secure, len(cookies))
+		}
+		c := cookies[0]
+		if c.Name != SessionCookieName || c.Value != "tok" || c.Path != "/" || !c.HttpOnly ||
+			c.Secure != secure || c.SameSite != http.SameSiteLaxMode || c.MaxAge != 3600 {
+			t.Errorf("SetCookie (secure=%v): got %+v", secure, c)
+		}
+
+		w = httptest.NewRecorder()
+		m.ClearCookie(w)
+		cookies = w.Result().Cookies()
+		if len(cookies) != 1 {
+			t.Fatalf("ClearCookie (secure=%v): got %d cookies, want 1", secure, len(cookies))
+		}
+		c = cookies[0]
+		if c.Name != SessionCookieName || c.Value != "" || c.Path != "/" || !c.HttpOnly ||
+			c.Secure != secure || c.SameSite != http.SameSiteLaxMode || c.MaxAge != -1 {
+			t.Errorf("ClearCookie (secure=%v): got %+v", secure, c)
+		}
+	}
+}
+
 func TestAllowed(t *testing.T) {
 	c := OIDCConfig{AllowedEmails: []string{"a@example.com"}, AllowedGroups: []string{"books"}}
 	f, tr := false, true

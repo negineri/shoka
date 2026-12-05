@@ -162,13 +162,13 @@ type Sessions struct {
 // SetCookie はセッション Cookie を設定する。
 // Secure は BASE_URL が https の場合に付与する (ローカル開発の http を許容するため)。
 func (s *Sessions) SetCookie(w http.ResponseWriter, token string) {
-	http.SetCookie(w, &http.Cookie{Name: SessionCookieName, Value: token, //nolint:gosec // Secure は BASE_URL の scheme に従う Path: "/", HttpOnly: true,
+	http.SetCookie(w, &http.Cookie{Name: SessionCookieName, Value: token, Path: "/", HttpOnly: true, //nolint:gosec // Secure は BASE_URL の scheme に従う
 		Secure: s.Secure, SameSite: http.SameSiteLaxMode, MaxAge: int(s.TTL.Seconds())})
 }
 
 // ClearCookie はセッション Cookie を削除する。
 func (s *Sessions) ClearCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: SessionCookieName, Value: "", //nolint:gosec // Secure は BASE_URL の scheme に従う Path: "/", HttpOnly: true,
+	http.SetCookie(w, &http.Cookie{Name: SessionCookieName, Value: "", Path: "/", HttpOnly: true, //nolint:gosec // Secure は BASE_URL の scheme に従う
 		Secure: s.Secure, SameSite: http.SameSiteLaxMode, MaxAge: -1})
 }
 
