@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.0](https://github.com/negineri/shoka/compare/v0.1.2...v0.2.0) (2026-12-05)
+
+
+### Features
+
+* **opds:** add OPDS PSE 1.2 page streaming support ([3645a6d](https://github.com/negineri/shoka/commit/3645a6d89961d31a13283e6e3c1a3d11a1b7bd87))
+* **opds:** OPDS PSE 1.2 によるページ単位の配信に対応 ([e137fa0](https://github.com/negineri/shoka/commit/e137fa095f32a95f92e333ee91ea6eb80aacb9d5))
+
+
+### Bug Fixes
+
+* **meta:** support JPEG XL and AVIF covers with fallback and warn logging ([ce126f9](https://github.com/negineri/shoka/commit/ce126f92b05b8ce07a1923ad9595eb368d074b2f))
+* **meta:** support JPEG XL and AVIF covers with fallback and warn logging ([7f8e1a8](https://github.com/negineri/shoka/commit/7f8e1a884db4432b84b173f014989fe455d9eae6))
+* **meta:** use os.CreateTemp in external decoders to satisfy gosec G703 ([149550c](https://github.com/negineri/shoka/commit/149550ce3d3afc35a0d2629743844f0eb382cb60))
+* **web:** display source locations in smb:// URL format ([113d5f4](https://github.com/negineri/shoka/commit/113d5f48c9302b35fc71dc961671c4304d122df3))
+* **web:** display source locations in smb:// URL format ([e620657](https://github.com/negineri/shoka/commit/e620657f4d85da36679c0147e76e4e33d09b41a0))
+
 ## [0.1.2](https://github.com/negineri/shoka/compare/v0.1.1...v0.1.2) (2026-12-05)
 
 
