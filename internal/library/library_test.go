@@ -484,3 +484,90 @@ func TestScanJXLCoverEPUB(t *testing.T) {
 		}
 	}
 }
+
+func TestListFacetsCoverSelection(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	dir := t.TempDir()
+
+	// Series "Ordered": Vol 1 (title "Zeta") has cover, Vol 2 (title "Alpha") has cover → Vol 1 should win by series_index.
+	writeEPUB(t, filepath.Join(dir, "o1.epub"), "Zeta", "AuthorA", "Ordered", 1, true)
+	writeEPUB(t, filepath.Join(dir, "o2.epub"), "Alpha", "AuthorA", "Ordered", 2, true)
+	// Series "Fallback": Vol 1 has no cover, Vol 2 has cover, Vol 3 has cover → Vol 2 should win.
+	writeEPUB(t, filepath.Join(dir, "f1.epub"), "Beta 1", "AuthorB", "Fallback", 1, false)
+	writeEPUB(t, filepath.Join(dir, "f2.epub"), "Beta 2", "AuthorB", "Fallback", 2, true)
+	writeEPUB(t, filepath.Join(dir, "f3.epub"), "Beta 3", "AuthorB", "Fallback", 3, true)
+	// Series "NoCover": no book has cover → CoverBookID should be empty.
+	writeEPUB(t, filepath.Join(dir, "n1.epub"), "Gamma 1", "AuthorC", "NoCover", 1, false)
+
+	src := e.addSource(t, 1, dir)
+	if _, err := e.svc.ScanSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	books, _, err := e.svc.ListBooks(ctx, 1, BookFilter{}, OrderTitle, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byTitle := map[string]*Book{}
+	for _, b := range books {
+		byTitle[b.Title] = b
+	}
+
+	// Series facets
+	series, total, err := e.svc.ListFacets(ctx, 1, FacetSeries, 50, 0)
+	if err != nil || total != 3 {
+		t.Fatalf("series total=%d err=%v", total, err)
+	}
+	seriesByName := map[string]Facet{}
+	for _, f := range series {
+		seriesByName[f.Name] = f
+	}
+	if got := seriesByName["Ordered"]; got.CoverBookID != byTitle["Zeta"].ID || got.CoverUpdatedAt.IsZero() {
+		t.Errorf("Ordered cover = %+v, want %s", got, byTitle["Zeta"].ID)
+	}
+	if got := seriesByName["Fallback"]; got.CoverBookID != byTitle["Beta 2"].ID || got.CoverUpdatedAt.IsZero() {
+		t.Errorf("Fallback cover = %+v, want %s", got, byTitle["Beta 2"].ID)
+	}
+	if got := seriesByName["NoCover"]; got.CoverBookID != "" || !got.CoverUpdatedAt.IsZero() {
+		t.Errorf("NoCover cover = %+v, want empty", got)
+	}
+
+	// Author facets (ordered by sort_title, skipping coverless books)
+	authors, total, err := e.svc.ListFacets(ctx, 1, FacetAuthor, 50, 0)
+	if err != nil || total != 3 {
+		t.Fatalf("authors total=%d err=%v", total, err)
+	}
+	authorByName := map[string]Facet{}
+	for _, f := range authors {
+		authorByName[f.Name] = f
+	}
+	if got := authorByName["AuthorA"]; got.CoverBookID != byTitle["Alpha"].ID {
+		t.Errorf("AuthorA cover = %q, want %q (Alpha)", got.CoverBookID, byTitle["Alpha"].ID)
+	}
+	if got := authorByName["AuthorB"]; got.CoverBookID != byTitle["Beta 2"].ID {
+		t.Errorf("AuthorB cover = %q, want %q (Beta 2)", got.CoverBookID, byTitle["Beta 2"].ID)
+	}
+	if got := authorByName["AuthorC"]; got.CoverBookID != "" {
+		t.Errorf("AuthorC cover = %q, want empty", got.CoverBookID)
+	}
+
+	// Tag facets (writeEPUB creates "tag-<series>")
+	tags, total, err := e.svc.ListFacets(ctx, 1, FacetTag, 50, 0)
+	if err != nil || total != 3 {
+		t.Fatalf("tags total=%d err=%v", total, err)
+	}
+	tagByName := map[string]Facet{}
+	for _, f := range tags {
+		tagByName[f.Name] = f
+	}
+	if got := tagByName["tag-Ordered"]; got.CoverBookID != byTitle["Alpha"].ID {
+		t.Errorf("tag-Ordered cover = %q, want %q (Alpha)", got.CoverBookID, byTitle["Alpha"].ID)
+	}
+	if got := tagByName["tag-Fallback"]; got.CoverBookID != byTitle["Beta 2"].ID {
+		t.Errorf("tag-Fallback cover = %q, want %q (Beta 2)", got.CoverBookID, byTitle["Beta 2"].ID)
+	}
+	if got := tagByName["tag-NoCover"]; got.CoverBookID != "" {
+		t.Errorf("tag-NoCover cover = %q, want empty", got.CoverBookID)
+	}
+}

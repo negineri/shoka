@@ -155,6 +155,28 @@ func TestCatalog(t *testing.T) {
 			t.Errorf("%s: %d", p, res.StatusCode)
 		}
 	}
+	for _, p := range []string{"/opds/authors", "/opds/series", "/opds/tags"} {
+		feed := decodeFeed(t, fx.get(t, "alice", p))
+		if len(feed.Entries) != 1 {
+			t.Fatalf("%s entries = %+v", p, feed.Entries)
+		}
+		frels := map[string]Link{}
+		for _, l := range feed.Entries[0].Links {
+			frels[l.Rel] = l
+		}
+		for _, rel := range []string{RelImage, RelThumbnail} {
+			l, ok := frels[rel]
+			if !ok || l.Type != "image/jpeg" {
+				t.Errorf("%s missing %s link: %+v", p, rel, feed.Entries[0].Links)
+				continue
+			}
+			res := fx.get(t, "alice", strings.TrimPrefix(l.Href, fx.srv.URL))
+			if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/jpeg" {
+				t.Errorf("%s %s fetch: status=%d ct=%q", p, rel, res.StatusCode, res.Header.Get("Content-Type"))
+			}
+		}
+	}
+
 	authors := decodeFeed(t, fx.get(t, "alice", "/opds/authors"))
 	if len(authors.Entries) != 1 {
 		t.Fatalf("authors = %+v", authors.Entries)
@@ -401,5 +423,67 @@ func TestOPDSPSEAndFormatsPropagation(t *testing.T) {
 	}
 	if res := fx.get(t, "bob", "/opds/books/"+mangaID+"/pages/0"); res.StatusCode != 404 {
 		t.Errorf("bob accessing alice's page: %d", res.StatusCode)
+	}
+}
+
+func writeCoverlessEPUB(t *testing.T, p, title, author, series, tag string) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name string, data []byte) { w, _ := zw.Create(name); w.Write(data) }
+	add("META-INF/container.xml", []byte(`<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>`))
+	add("c.opf", fmt.Appendf(nil, `<package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:title>%s</dc:title><dc:creator>%s</dc:creator><dc:subject>%s</dc:subject>
+<meta name="calibre:series" content="%s"/><meta name="calibre:series_index" content="1"/></metadata>
+<manifest></manifest></package>`, title, author, tag, series))
+	zw.Close()
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	os.WriteFile(p, buf.Bytes(), 0o644)
+}
+
+func TestFacetWithoutCoverOmitsThumbnailLinks(t *testing.T) {
+	ctx := context.Background()
+	d, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	box, _ := crypto.New(bytes.Repeat([]byte{4}, 32))
+	lib, err := library.NewService(library.Options{Store: library.NewStore(d), Box: box, DataDir: t.TempDir(),
+		Dial: func(ctx context.Context, c smbfs.Config) (smbfs.FS, error) { return smbfs.LocalFS{Root: c.Host}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := auth.NewStore(d)
+	u, _ := as.UpsertUser(ctx, "sub-u", "", "", "alice")
+	pw, _ := as.CreateAppPassword(ctx, u.ID, "")
+
+	dir := t.TempDir()
+	writeCoverlessEPUB(t, filepath.Join(dir, "plain.epub"), "Plain", "PlainAuthor", "PlainSeries", "PlainTag")
+	id, _ := lib.CreateSource(ctx, &library.Source{UserID: u.ID, Name: "s", Host: dir, Share: "s", SMBUser: "u", Enabled: true})
+	enc, _ := lib.SealPassword(id, "pw")
+	lib.SetSourcePassword(ctx, u.ID, id, enc)
+	src, _ := lib.GetSource(ctx, u.ID, id)
+	if _, err := lib.ScanSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	ba := &auth.BasicAuth{Store: as, Limiter: auth.NewRateLimiter(100, 0), Realm: "OPDS"}
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	(&Handler{Lib: lib, BaseURL: srv.URL, Title: "Test", Logger: slog.New(slog.DiscardHandler)}).Register(mux, ba.Wrap)
+	fx := &fixture{srv: srv, pw: map[string]string{"alice": pw}}
+
+	for _, p := range []string{"/opds/authors", "/opds/series", "/opds/tags"} {
+		feed := decodeFeed(t, fx.get(t, "alice", p))
+		if len(feed.Entries) != 1 {
+			t.Fatalf("%s entries = %d", p, len(feed.Entries))
+		}
+		for _, l := range feed.Entries[0].Links {
+			if l.Rel == RelImage || l.Rel == RelThumbnail {
+				t.Errorf("%s unexpectedly has image link: %+v", p, l)
+			}
+		}
 	}
 }
