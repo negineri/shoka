@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.0](https://github.com/negineri/shoka/compare/v0.3.0...v0.4.0) (2026-12-06)
+
+
+### Features
+
+* **search:** match authors ignoring spaces and search contributors, tags, publisher ([adb6c87](https://github.com/negineri/shoka/commit/adb6c87d3d260dac9c804574bdac7344b5c9e92a))
+* **search:** 著者名の表記揺れ吸収と、著者以外の作成者・タグ・出版社の検索対応 ([78e9d2a](https://github.com/negineri/shoka/commit/78e9d2a1886a8e853ae763b93a3c497f66ea1490))
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/go-jose/go-jose/v4 to v4.1.9 ([#18](https://github.com/negineri/shoka/issues/18)) ([a5b5808](https://github.com/negineri/shoka/commit/a5b58080f7511ff308c3bf27646d5a8685ecf12c))
+
 ## [0.3.0](https://github.com/negineri/shoka/compare/v0.2.0...v0.3.0) (2026-12-05)
 
 
