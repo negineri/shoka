@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/negineri/shoka/compare/v0.6.0...v0.7.0) (2026-12-06)
+
+
+### Features
+
+* **web:** add force rescan, live scan status polling, and fix button wrapping ([#29](https://github.com/negineri/shoka/issues/29)) ([90d6068](https://github.com/negineri/shoka/commit/90d6068d36fff06673f7936dfe0e88efae05525d))
+
 ## [0.6.0](https://github.com/negineri/shoka/compare/v0.5.0...v0.6.0) (2026-12-06)
 
 
