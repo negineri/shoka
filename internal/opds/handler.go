@@ -188,7 +188,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) openSearch(w http.ResponseWriter, r *http.Request) {
 	pf, _ := parsePSEFormats(r)
 	d := OpenSearchDescription{Xmlns: "http://a9.com/-/spec/opensearch/1.1/", ShortName: h.Title,
-		Description: "タイトル・著者・シリーズで検索", InputEncoding: "UTF-8", OutputEncoding: "UTF-8"}
+		Description: "タイトル・著者・シリーズ・タグ・出版社で検索", InputEncoding: "UTF-8", OutputEncoding: "UTF-8"}
 	d.URL.Type = TypeAcquisition
 	d.URL.Template = h.urlWithPSE("/opds/search?q={searchTerms}", pf)
 	h.write(w, TypeOpenSearch, d)

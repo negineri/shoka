@@ -93,6 +93,9 @@ func TestParseEPUB3(t *testing.T) {
 	if len(b.Authors) != 1 || b.Authors[0].Name != "山田 太郎" || b.Authors[0].SortName != "ヤマダ タロウ" {
 		t.Errorf("Authors = %+v", b.Authors)
 	}
+	if len(b.Contributors) != 1 || b.Contributors[0].Name != "佐藤 花子" {
+		t.Errorf("Contributors = %+v", b.Contributors)
+	}
 	if len(b.Tags) != 2 {
 		t.Errorf("Tags = %v", b.Tags)
 	}
@@ -534,5 +537,32 @@ func TestEPUBFallbackCovers(t *testing.T) {
 	fallbacks = EPUBFallbackCovers(r, r.Size(), 5)
 	if len(fallbacks) != 2 || !bytes.Equal(fallbacks[0], img2) || !bytes.Equal(fallbacks[1], img3) {
 		t.Fatalf("fallbacks(5) = len %d, want [img2, img3]", len(fallbacks))
+	}
+}
+
+func TestParseEPUBNoAutCreator(t *testing.T) {
+	opf := `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+ <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+  <dc:title>T</dc:title>
+  <dc:creator opf:role="ill" opf:file-as="イチ">一郎</dc:creator>
+  <dc:creator opf:role="trl">二郎</dc:creator>
+ </metadata>
+ <manifest></manifest>
+</package>`
+	r := buildEPUB(t, map[string][]byte{
+		"META-INF/container.xml": []byte(containerXML),
+		"OEBPS/content.opf":      []byte(opf),
+	})
+	b, err := ParseEPUB(r, r.Size(), "x.epub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// aut がなければ先頭の creator を著者とし、残りは Contributors に入る。
+	if len(b.Authors) != 1 || b.Authors[0].Name != "一郎" || b.Authors[0].SortName != "イチ" {
+		t.Errorf("Authors = %+v", b.Authors)
+	}
+	if len(b.Contributors) != 1 || b.Contributors[0].Name != "二郎" {
+		t.Errorf("Contributors = %+v", b.Contributors)
 	}
 }

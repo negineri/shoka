@@ -15,15 +15,17 @@ type Author struct {
 
 // Metadata は抽出した書誌情報。
 type Metadata struct {
-	Title       string
-	Authors     []Author
-	Tags        []string
-	Language    string
-	Publisher   string
-	Published   string
-	Description string
-	Series      string
-	SeriesIndex *float64
+	Title   string
+	Authors []Author
+	// Contributors は著者 (role=aut) 以外の作成者 (イラスト・翻訳など)。検索用にのみ使う。
+	Contributors []Author
+	Tags         []string
+	Language     string
+	Publisher    string
+	Published    string
+	Description  string
+	Series       string
+	SeriesIndex  *float64
 }
 
 // Page は EPUB 内の 1 ページ分の画像エントリ情報。
@@ -85,6 +87,17 @@ func (m *Metadata) Normalize(filename string) {
 		authors = append(authors, a)
 	}
 	m.Authors = authors
+	contributors := m.Contributors[:0]
+	for _, a := range m.Contributors {
+		a.Name = cleanSpace(a.Name)
+		a.SortName = cleanSpace(a.SortName)
+		if a.Name == "" || seen[a.Name] {
+			continue
+		}
+		seen[a.Name] = true
+		contributors = append(contributors, a)
+	}
+	m.Contributors = contributors
 	seen = map[string]bool{}
 	tags := m.Tags[:0]
 	for _, t := range m.Tags {
