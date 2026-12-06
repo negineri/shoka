@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -240,5 +241,54 @@ func TestSourcesLocationFormat(t *testing.T) {
 	}
 	if strings.Contains(body, `\\nas.example.com`) {
 		t.Error("sources page still contains UNC backslash path")
+	}
+}
+
+func TestForceRescanAndStatusAPI(t *testing.T) {
+	ctx := context.Background()
+	fx := setup(t)
+	id, err := fx.lib.CreateSource(ctx, &library.Source{
+		UserID: fx.user.ID, Name: "NAS", Host: "nas", Port: 445, Share: "books", SMBUser: "u", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := fx.lib.SealPassword(id, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.lib.SetSourcePassword(ctx, fx.user.ID, id, enc); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := fx.get(t, "/settings/sources")
+	if code != 200 {
+		t.Fatalf("GET /settings/sources: %d", code)
+	}
+	for _, want := range []string{"再スキャン", "強制再スキャン", `data-poll-sources="/settings/sources/status"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("sources page missing %q", want)
+		}
+	}
+
+	idStr := strconv.FormatInt(id, 10)
+	code, body = fx.post(t, "/settings/sources/"+idStr+"/scan", url.Values{"force": {"1"}})
+	if code != 200 || !strings.Contains(body, "強制再スキャンを開始しました") {
+		t.Fatalf("force scan: code=%d body=%s", code, body)
+	}
+	for fx.lib.IsScanning(id) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	code, statusBody := fx.get(t, "/settings/sources/status")
+	if code != 200 {
+		t.Fatalf("GET /settings/sources/status: %d", code)
+	}
+	var statuses []sourceStatusJSON
+	if err := json.Unmarshal([]byte(statusBody), &statuses); err != nil {
+		t.Fatalf("unmarshal status: %v (%s)", err, statusBody)
+	}
+	if len(statuses) != 1 || statuses[0].ID != id || statuses[0].Scanning || !strings.HasPrefix(statuses[0].LastScanStatus, "ok:") {
+		t.Errorf("unexpected statuses = %+v", statuses)
 	}
 }

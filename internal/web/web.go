@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -86,6 +87,7 @@ func (h *Handler) Register(mux *http.ServeMux) error {
 		"POST /settings/app-passwords":             h.createAppPassword,
 		"POST /settings/app-passwords/{id}/revoke": h.revokeAppPassword,
 		"GET /settings/sources":                    h.sources,
+		"GET /settings/sources/status":             h.sourcesStatus,
 		"GET /settings/sources/new":                h.newSource,
 		"POST /settings/sources":                   h.saveSource,
 		"GET /settings/sources/{id}":               h.editSource,
@@ -109,11 +111,12 @@ type pageData struct {
 
 // フラッシュメッセージは固定文言のキーで受け渡し、任意文字列を反映しない。
 var flashes = map[string]string{
-	"revoked":        "アプリパスワードを失効させました。",
-	"source-saved":   "ソースを保存しました。バックグラウンドでスキャンを開始しました。",
-	"source-deleted": "ソースを削除しました。",
-	"scan-started":   "スキャンを開始しました。",
-	"scan-running":   "このソースは既にスキャン中です。",
+	"revoked":            "アプリパスワードを失効させました。",
+	"source-saved":       "ソースを保存しました。バックグラウンドでスキャンを開始しました。",
+	"source-deleted":     "ソースを削除しました。",
+	"scan-started":       "スキャンを開始しました。",
+	"force-scan-started": "強制再スキャンを開始しました。",
+	"scan-running":       "このソースは既にスキャン中です。",
 }
 
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, status int, name string, d pageData) {
@@ -225,10 +228,52 @@ func (h *Handler) sources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scanning := map[int64]bool{}
+	hasScanning := false
 	for _, s := range srcs {
-		scanning[s.ID] = h.Lib.IsScanning(s.ID)
+		if h.Lib.IsScanning(s.ID) {
+			scanning[s.ID] = true
+			hasScanning = true
+		}
 	}
-	h.render(w, r, http.StatusOK, "sources", pageData{Data: map[string]any{"Sources": srcs, "Scanning": scanning}})
+	h.render(w, r, http.StatusOK, "sources", pageData{Data: map[string]any{
+		"Sources":     srcs,
+		"Scanning":    scanning,
+		"HasScanning": hasScanning,
+	}})
+}
+
+type sourceStatusJSON struct {
+	ID             int64  `json:"id"`
+	BookCount      int    `json:"bookCount"`
+	Scanning       bool   `json:"scanning"`
+	LastScanAt     string `json:"lastScanAt"`
+	LastScanStatus string `json:"lastScanStatus"`
+	LastError      string `json:"lastError"`
+}
+
+func (h *Handler) sourcesStatus(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFrom(r.Context())
+	srcs, err := h.Lib.ListSources(r.Context(), u.ID)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	out := make([]sourceStatusJSON, 0, len(srcs))
+	for _, s := range srcs {
+		out = append(out, sourceStatusJSON{
+			ID:             s.ID,
+			BookCount:      s.BookCount,
+			Scanning:       h.Lib.IsScanning(s.ID),
+			LastScanAt:     fmtTime(s.LastScanAt),
+			LastScanStatus: s.LastScanStatus,
+			LastError:      s.LastError,
+		})
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := json.NewEncoder(w).Encode(out); err != nil {
+		h.Logger.Warn("encode sources status", "err", err)
+	}
 }
 
 type sourceForm struct {
@@ -408,8 +453,16 @@ func (h *Handler) scanSource(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	force := r.PostFormValue("force") == "1"
 	msg := "scan-started"
-	if !h.Lib.TriggerScan(src) {
+	var started bool
+	if force {
+		msg = "force-scan-started"
+		started = h.Lib.TriggerForceScan(src)
+	} else {
+		started = h.Lib.TriggerScan(src)
+	}
+	if !started {
 		msg = "scan-running"
 	}
 	http.Redirect(w, r, "/settings/sources?msg="+msg, http.StatusSeeOther)

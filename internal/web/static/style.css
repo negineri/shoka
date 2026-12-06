@@ -21,6 +21,7 @@ main { max-width: 880px; margin: 0 auto; padding: 16px; }
 h1 { font-size: 1.4rem; margin-top: 0; } h2 { font-size: 1.15rem; }
 table { width: 100%; border-collapse: collapse; margin-top: 12px; }
 th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { white-space: nowrap; }
 .table-wrap { overflow-x: auto; }
 input[type=text], input[type=number], input[type=password] { width: 100%; padding: 8px; border: 1px solid var(--border);
   border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; }
@@ -30,10 +31,15 @@ label.check { display: flex; gap: 8px; align-items: center; }
 .row { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
 .row .grow { flex: 1 1 240px; }
 button, .button { display: inline-block; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--accent);
-  background: var(--accent); color: #fff; font: inherit; cursor: pointer; text-decoration: none; }
+  background: var(--accent); color: #fff; font: inherit; cursor: pointer; text-decoration: none; white-space: nowrap; }
+button:disabled { opacity: .55; cursor: not-allowed; }
+button.secondary { background: transparent; color: var(--accent); }
 button.link { background: none; border: none; color: var(--accent); padding: 0; }
 button.danger { background: var(--danger); border-color: var(--danger); }
 button.copy { padding: 2px 8px; font-size: .85rem; }
+.actions-cell { white-space: nowrap; width: 1%; }
+.actions { display: flex; gap: 6px; flex-wrap: nowrap; align-items: center; }
+.actions button { padding: 6px 10px; font-size: .9rem; }
 form.inline { display: inline; }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
 .secret code { font-size: 1.2rem; }

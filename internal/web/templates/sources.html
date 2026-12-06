@@ -5,29 +5,38 @@
   <p>電子書籍 (EPUB / PDF) を保存している SMB 共有を登録します。サブフォルダも含めて自動で検出し、メタデータ (著者・シリーズ・タグ) で分類して配信します。</p>
   <p><a class="button" href="/settings/sources/new">ソースを追加</a></p>
   {{if .Data.Sources}}
+  <div class="table-wrap">
   <table>
     <thead><tr><th>名前</th><th>場所</th><th>書籍</th><th>最終スキャン</th><th></th></tr></thead>
-    <tbody>
+    <tbody data-poll-sources="/settings/sources/status" data-has-scanning="{{if .Data.HasScanning}}1{{else}}0{{end}}">
     {{range .Data.Sources}}
-      <tr>
+      <tr data-source-id="{{.ID}}">
         <td><a href="/settings/sources/{{.ID}}">{{.Name}}</a>{{if not .Enabled}} <span class="muted">(無効)</span>{{end}}</td>
         <td><code>smb://{{.Host}}/{{.Share}}{{if .BasePath}}/{{.BasePath}}{{end}}</code></td>
-        <td>{{.BookCount}}</td>
-        <td>
+        <td data-col="books">{{.BookCount}}</td>
+        <td data-col="scan">
           {{if index $.Data.Scanning .ID}}スキャン中…
           {{else if .LastScanAt}}{{fmtTime .LastScanAt}}<br><span class="{{if eq .LastScanStatus "error"}}error-text{{else}}muted{{end}}">{{.LastScanStatus}}{{with .LastError}}: {{.}}{{end}}</span>
           {{else}}未実行{{end}}
         </td>
-        <td>
-          <form method="post" action="/settings/sources/{{.ID}}/scan" class="inline">
-            <input type="hidden" name="csrf" value="{{$.CSRF}}">
-            <button type="submit">再スキャン</button>
-          </form>
+        <td class="actions-cell">
+          <div class="actions">
+            <form method="post" action="/settings/sources/{{.ID}}/scan" class="inline">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <button type="submit"{{if index $.Data.Scanning .ID}} disabled{{end}}>再スキャン</button>
+            </form>
+            <form method="post" action="/settings/sources/{{.ID}}/scan" class="inline confirm" data-confirm="変更のないファイルも含め、すべての書籍のメタデータとサムネイルを再生成します。よろしいですか？">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="force" value="1">
+              <button type="submit" class="secondary"{{if index $.Data.Scanning .ID}} disabled{{end}}>強制再スキャン</button>
+            </form>
+          </div>
         </td>
       </tr>
     {{end}}
     </tbody>
   </table>
+  </div>
   {{else}}
   <p>ソースが登録されていません。</p>
   {{end}}
