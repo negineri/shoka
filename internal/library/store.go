@@ -527,6 +527,7 @@ func (st *Store) loadRefs(ctx context.Context, books []*Book) error {
 	}); err != nil {
 		return err
 	}
+	//nolint:gosec // in はプレースホルダ (?) の列のみ
 	rows, err := st.db.QueryContext(ctx, `SELECT book_id, media_type, COUNT(*) FROM book_pages
 		WHERE book_id IN (`+in+`) AND media_type != '' GROUP BY book_id, media_type`, args...)
 	if err != nil {

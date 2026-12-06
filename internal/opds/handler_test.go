@@ -592,30 +592,23 @@ func TestOPDSPSEStreamLinkType(t *testing.T) {
 	pw, _ := as.CreateAppPassword(ctx, u.ID, "")
 
 	dir := t.TempDir()
-	writeCustomFixedEPUB := func(filename, title string, imgs []struct{ name, mime string; data []byte }) {
-		var buf bytes.Buffer
-		zw := zip.NewWriter(&buf)
-		add := func(name string, data []byte) { w, _ := zw.Create(name); w.Write(data) }
-		add("META-INF/container.xml", []byte(`<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>`))
-		var manifest, spine strings.Builder
-		for i, im := range imgs {
-			pid := fmt.Sprintf("p%d", i+1)
-			iid := fmt.Sprintf("i%d", i+1)
-			pname := pid + ".xhtml"
-			fmt.Fprintf(&manifest, `<item id="%s" href="%s" media-type="application/xhtml+xml"/>`, pid, pname)
-			fmt.Fprintf(&manifest, `<item id="%s" href="%s" media-type="%s"/>`, iid, im.name, im.mime)
-			fmt.Fprintf(&spine, `<itemref idref="%s"/>`, pid)
-			add(pname, fmt.Appendf(nil, `<html><body><img src="%s"/></body></html>`, im.name))
-			add(im.name, im.data)
-		}
-		add("c.opf", fmt.Appendf(nil, `<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+	writeCustomFixedEPUB := func(filename, title string, imgs []struct {
+		name, mime string
+		data       []byte
+	}) { var buf bytes.Buffer; zw := zip.NewWriter(&buf); add := func(name string, data []byte) { w, _ := zw.Create(name); w.Write(data) }; add("META-INF/container.xml", []byte(`<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>`)); var manifest, spine strings.Builder; for i, im := range imgs {
+		pid := fmt.Sprintf("p%d", i+1)
+		iid := fmt.Sprintf("i%d", i+1)
+		pname := pid + ".xhtml"
+		fmt.Fprintf(&manifest, `<item id="%s" href="%s" media-type="application/xhtml+xml"/>`, pid, pname)
+		fmt.Fprintf(&manifest, `<item id="%s" href="%s" media-type="%s"/>`, iid, im.name, im.mime)
+		fmt.Fprintf(&spine, `<itemref idref="%s"/>`, pid)
+		add(pname, fmt.Appendf(nil, `<html><body><img src="%s"/></body></html>`, im.name))
+		add(im.name, im.data)
+	}; add("c.opf", fmt.Appendf(nil, `<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
  <dc:title>%s</dc:title><meta property="rendition:layout">pre-paginated</meta>
 </metadata>
-<manifest>%s</manifest><spine>%s</spine></package>`, title, manifest.String(), spine.String()))
-		zw.Close()
-		os.WriteFile(filepath.Join(dir, filename), buf.Bytes(), 0o644)
-	}
+<manifest>%s</manifest><spine>%s</spine></package>`, title, manifest.String(), spine.String())); zw.Close(); os.WriteFile(filepath.Join(dir, filename), buf.Bytes(), 0o644) }
 
 	var pngBuf bytes.Buffer
 	png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 8, 8)))
