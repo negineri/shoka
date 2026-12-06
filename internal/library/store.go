@@ -347,6 +347,7 @@ type Book struct {
 	UpdatedAt    time.Time
 	Authors      []Ref
 	Tags         []Ref
+	PageMIMEs    map[string]int
 }
 
 // Order は書籍一覧の並び順。
@@ -520,10 +521,32 @@ func (st *Store) loadRefs(ctx context.Context, books []*Book) error {
 	}); err != nil {
 		return err
 	}
-	return st.queryRefs(ctx, `SELECT bt.book_id, t.id, t.name FROM book_tags bt JOIN tags t ON t.id = bt.tag_id
+	if err := st.queryRefs(ctx, `SELECT bt.book_id, t.id, t.name FROM book_tags bt JOIN tags t ON t.id = bt.tag_id
 		WHERE bt.book_id IN (`+in+`) ORDER BY t.name`, args, func(bid string, r Ref) {
 		byID[bid].Tags = append(byID[bid].Tags, r)
-	})
+	}); err != nil {
+		return err
+	}
+	//nolint:gosec // in はプレースホルダ (?) の列のみ
+	rows, err := st.db.QueryContext(ctx, `SELECT book_id, media_type, COUNT(*) FROM book_pages
+		WHERE book_id IN (`+in+`) AND media_type != '' GROUP BY book_id, media_type`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var bid, mime string
+		var cnt int
+		if err := rows.Scan(&bid, &mime, &cnt); err != nil {
+			return err
+		}
+		b := byID[bid]
+		if b.PageMIMEs == nil {
+			b.PageMIMEs = map[string]int{}
+		}
+		b.PageMIMEs[mime] = cnt
+	}
+	return rows.Err()
 }
 
 func (st *Store) queryRefs(ctx context.Context, query string, args []any, fn func(bookID string, r Ref)) error {

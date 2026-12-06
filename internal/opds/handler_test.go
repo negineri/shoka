@@ -513,3 +513,167 @@ func TestFacetWithoutCoverOmitsThumbnailLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamMIME(t *testing.T) {
+	tests := []struct {
+		name        string
+		book        *library.Book
+		passthrough map[string]bool
+		want        string
+	}{
+		{
+			name: "png only",
+			book: &library.Book{MIME: meta.MIMEEPUB, PageMIMEs: map[string]int{"image/png": 5}},
+			want: "image/png",
+		},
+		{
+			name:        "jxl only with passthrough",
+			book:        &library.Book{MIME: meta.MIMEEPUB, PageMIMEs: map[string]int{"image/jxl": 10}},
+			passthrough: map[string]bool{"image/jxl": true},
+			want:        "image/jxl",
+		},
+		{
+			name: "jxl only without passthrough converts to jpeg",
+			book: &library.Book{MIME: meta.MIMEEPUB, PageMIMEs: map[string]int{"image/jxl": 10}},
+			want: "image/jpeg",
+		},
+		{
+			name:        "majority jxl with png cover and passthrough",
+			book:        &library.Book{MIME: meta.MIMEEPUB, PageMIMEs: map[string]int{"image/png": 1, "image/jxl": 20}},
+			passthrough: map[string]bool{"image/jxl": true},
+			want:        "image/jxl",
+		},
+		{
+			name: "majority jxl with png cover without passthrough",
+			book: &library.Book{MIME: meta.MIMEEPUB, PageMIMEs: map[string]int{"image/png": 1, "image/jxl": 20}},
+			want: "image/jpeg",
+		},
+		{
+			name:        "equal tie falls back to jpeg",
+			book:        &library.Book{MIME: meta.MIMEEPUB, PageMIMEs: map[string]int{"image/png": 1, "image/jxl": 1}},
+			passthrough: map[string]bool{"image/jxl": true},
+			want:        "image/jpeg",
+		},
+		{
+			name: "pdf always jpeg",
+			book: &library.Book{MIME: meta.MIMEPDF, PageMIMEs: map[string]int{"image/png": 5}},
+			want: "image/jpeg",
+		},
+		{
+			name: "empty page mimes falls back to jpeg",
+			book: &library.Book{MIME: meta.MIMEEPUB},
+			want: "image/jpeg",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := streamMIME(tc.book, tc.passthrough); got != tc.want {
+				t.Errorf("streamMIME = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOPDSPSEStreamLinkType(t *testing.T) {
+	ctx := context.Background()
+	d, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	box, _ := crypto.New(bytes.Repeat([]byte{5}, 32))
+	lib, err := library.NewService(library.Options{Store: library.NewStore(d), Box: box, DataDir: t.TempDir(),
+		Dial: func(ctx context.Context, c smbfs.Config) (smbfs.FS, error) { return smbfs.LocalFS{Root: c.Host}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := auth.NewStore(d)
+	u, _ := as.UpsertUser(ctx, "sub-u", "", "", "alice")
+	pw, _ := as.CreateAppPassword(ctx, u.ID, "")
+
+	dir := t.TempDir()
+	type epubImg struct {
+		name, mime string
+		data       []byte
+	}
+	writeCustomFixedEPUB := func(filename, title string, imgs []epubImg) {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		add := func(name string, data []byte) { w, _ := zw.Create(name); w.Write(data) }
+		add("META-INF/container.xml", []byte(`<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>`))
+		var manifest, spine strings.Builder
+		for i, im := range imgs {
+			pid := fmt.Sprintf("p%d", i+1)
+			iid := fmt.Sprintf("i%d", i+1)
+			pname := pid + ".xhtml"
+			fmt.Fprintf(&manifest, `<item id="%s" href="%s" media-type="application/xhtml+xml"/>`, pid, pname)
+			fmt.Fprintf(&manifest, `<item id="%s" href="%s" media-type="%s"/>`, iid, im.name, im.mime)
+			fmt.Fprintf(&spine, `<itemref idref="%s"/>`, pid)
+			add(pname, fmt.Appendf(nil, `<html><body><img src="%s"/></body></html>`, im.name))
+			add(im.name, im.data)
+		}
+		add("c.opf", fmt.Appendf(nil, `<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+ <dc:title>%s</dc:title><meta property="rendition:layout">pre-paginated</meta>
+</metadata>
+<manifest>%s</manifest><spine>%s</spine></package>`, title, manifest.String(), spine.String()))
+		zw.Close()
+		os.WriteFile(filepath.Join(dir, filename), buf.Bytes(), 0o644)
+	}
+
+	var pngBuf bytes.Buffer
+	png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 8, 8)))
+	writeCustomFixedEPUB("png.epub", "PNG Book", []epubImg{
+		{"01.png", "image/png", pngBuf.Bytes()},
+		{"02.png", "image/png", pngBuf.Bytes()},
+	})
+	writeCustomFixedEPUB("jxl.epub", "JXL Book", []epubImg{
+		{"cover.png", "image/png", pngBuf.Bytes()},
+		{"01.jxl", "image/jxl", testJXL},
+		{"02.jxl", "image/jxl", testJXL},
+	})
+
+	id, _ := lib.CreateSource(ctx, &library.Source{UserID: u.ID, Name: "s", Host: dir, Share: "s", SMBUser: "u", Enabled: true})
+	enc, _ := lib.SealPassword(id, "pw")
+	lib.SetSourcePassword(ctx, u.ID, id, enc)
+	src, _ := lib.GetSource(ctx, u.ID, id)
+	if _, err := lib.ScanSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	ba := &auth.BasicAuth{Store: as, Limiter: auth.NewRateLimiter(100, 0), Realm: "OPDS"}
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	(&Handler{Lib: lib, BaseURL: srv.URL, Title: "Test", Logger: slog.New(slog.DiscardHandler)}).Register(mux, ba.Wrap)
+	fx := &fixture{srv: srv, pw: map[string]string{"alice": pw}}
+
+	streamTypeByTitle := func(path string) map[string]string {
+		feed := decodeFeed(t, fx.get(t, "alice", path))
+		out := map[string]string{}
+		for _, e := range feed.Entries {
+			for _, l := range e.Links {
+				if l.Rel == RelStream {
+					out[e.Title] = l.Type
+				}
+			}
+		}
+		return out
+	}
+
+	gotDefault := streamTypeByTitle("/opds/all")
+	if gotDefault["PNG Book"] != "image/png" {
+		t.Errorf("default PNG Book stream type = %q, want image/png", gotDefault["PNG Book"])
+	}
+	if gotDefault["JXL Book"] != "image/jpeg" {
+		t.Errorf("default JXL Book stream type = %q, want image/jpeg", gotDefault["JXL Book"])
+	}
+
+	gotJXL := streamTypeByTitle("/opds/all?pseFormats=jxl")
+	if gotJXL["PNG Book"] != "image/png" {
+		t.Errorf("pseFormats=jxl PNG Book stream type = %q, want image/png", gotJXL["PNG Book"])
+	}
+	if gotJXL["JXL Book"] != "image/jxl" {
+		t.Errorf("pseFormats=jxl JXL Book stream type = %q, want image/jxl", gotJXL["JXL Book"])
+	}
+}

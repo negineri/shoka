@@ -288,7 +288,7 @@ func (h *Handler) paginate(f *Feed, basePath string, q url.Values, p, total int,
 
 func (h *Handler) bookList(w http.ResponseWriter, r *http.Request, id, title string, filter library.BookFilter, order library.Order) {
 	p := page(r)
-	pf, _ := parsePSEFormats(r)
+	pf, passthrough := parsePSEFormats(r)
 	books, total, err := h.Lib.ListBooks(r.Context(), userID(r), filter, order, PageSize, (p-1)*PageSize)
 	if err != nil {
 		h.fail(w, err)
@@ -305,12 +305,12 @@ func (h *Handler) bookList(w http.ResponseWriter, r *http.Request, id, title str
 	}
 	h.paginate(f, r.URL.Path, q, p, total, TypeAcquisition)
 	for _, b := range books {
-		f.Entries = append(f.Entries, h.bookEntry(b, pf))
+		f.Entries = append(f.Entries, h.bookEntry(b, pf, passthrough))
 	}
 	h.write(w, TypeAcquisition, f)
 }
 
-func (h *Handler) bookEntry(b *library.Book, pf string) Entry {
+func (h *Handler) bookEntry(b *library.Book, pf string, passthrough map[string]bool) Entry {
 	e := Entry{
 		ID:        "urn:uuid:" + b.ID,
 		Title:     b.Title,
@@ -343,7 +343,7 @@ func (h *Handler) bookEntry(b *library.Book, pf string) Entry {
 		stream := Link{
 			Rel:      RelStream,
 			Href:     h.urlWithPSE(base+"/pages/{pageNumber}", pf),
-			Type:     "image/jpeg",
+			Type:     streamMIME(b, passthrough),
 			PSECount: b.PageCount,
 		}
 		if b.LastReadPage > 0 {
@@ -362,6 +362,40 @@ func (h *Handler) bookEntry(b *library.Book, pf string) Entry {
 			Type: TypeAcquisition, Title: b.Series.Name})
 	}
 	return e
+}
+
+// streamMIME は OPDS-PSE の stream リンクに付与する type 属性を返す。
+// 配信される画像形式 (非汎用形式は passthrough 指定がなければ image/jpeg に変換) のページ数を集計し、
+// 単独最多の形式を返す。PDF や同数混在時は image/jpeg にフォールバックする。
+func streamMIME(b *library.Book, passthrough map[string]bool) string {
+	if b.MIME != meta.MIMEEPUB || len(b.PageMIMEs) == 0 {
+		return "image/jpeg"
+	}
+	counts := map[string]int{}
+	for mime, n := range b.PageMIMEs {
+		delivered := "image/jpeg"
+		if meta.IsUniversalImageMIME(mime) || passthrough[mime] {
+			delivered = mime
+		}
+		counts[delivered] += n
+	}
+	best := "image/jpeg"
+	bestCount := 0
+	tie := false
+	for mime, n := range counts {
+		switch {
+		case n > bestCount:
+			best = mime
+			bestCount = n
+			tie = false
+		case n == bestCount:
+			tie = true
+		}
+	}
+	if tie || bestCount == 0 {
+		return "image/jpeg"
+	}
+	return best
 }
 
 func (h *Handler) pageImage(w http.ResponseWriter, r *http.Request) {
