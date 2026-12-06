@@ -65,15 +65,76 @@ func (h *Handler) Register(mux *http.ServeMux, wrap func(http.Handler) http.Hand
 
 func (h *Handler) url(p string) string { return h.BaseURL + p }
 
-func (h *Handler) urlWithPSE(p, pseParam string) string {
-	if pseParam == "" {
+// urlWithPSE は p に PSE 関連のクエリ (pseOpts.query) を付ける。
+func (h *Handler) urlWithPSE(p, pseQuery string) string {
+	if pseQuery == "" {
 		return h.url(p)
 	}
 	sep := "?"
 	if strings.Contains(p, "?") {
 		sep = "&"
 	}
-	return h.url(p + sep + "pseFormats=" + pseParam)
+	return h.url(p + sep + pseQuery)
+}
+
+// pseQualityPresets は pseQuality で選べる圧縮プリセット (長辺上限 px, JPEG 品質, WebP 品質)。
+var pseQualityPresets = map[string]struct{ maxLongSide, jpegQuality, webpQuality int }{
+	"low":    {1600, 70, 65},
+	"medium": {2048, 80, 75},
+}
+
+// pseOpts はクライアントが OPDS URL に付けた PSE 関連のクエリ。全リンクに引き継ぐ。
+type pseOpts struct {
+	query       string          // 正規化済みクエリ文字列 (例: "pseFormats=jxl,webp&pseQuality=low")
+	formats     string          // 正規化済み pseFormats (例: "jxl,webp")
+	passthrough map[string]bool // 無変換配信を許可する MIME type
+	quality     string          // 圧縮プリセット名 (空なら圧縮しない)
+}
+
+func parsePSE(r *http.Request) pseOpts {
+	var o pseOpts
+	o.formats, o.passthrough = parsePSEFormats(r)
+	if q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("pseQuality"))); q != "" {
+		if _, ok := pseQualityPresets[q]; ok {
+			o.quality = q
+		}
+	}
+	var parts []string
+	if o.formats != "" {
+		parts = append(parts, "pseFormats="+o.formats)
+	}
+	if o.quality != "" {
+		parts = append(parts, "pseQuality="+o.quality)
+	}
+	o.query = strings.Join(parts, "&")
+	return o
+}
+
+// addTo はページングリンク用のクエリに PSE 関連の値を追加する。
+func (o pseOpts) addTo(q url.Values) {
+	if o.formats != "" {
+		q.Set("pseFormats", o.formats)
+	}
+	if o.quality != "" {
+		q.Set("pseQuality", o.quality)
+	}
+}
+
+// encoding は圧縮プリセットからページのエンコード設定を返す。
+// クライアントが pseFormats で WebP を受け付けるなら WebP、そうでなければ JPEG で出力する。
+func (o pseOpts) encoding() meta.PageEncoding {
+	p, ok := pseQualityPresets[o.quality]
+	if !ok {
+		return meta.PageEncoding{}
+	}
+	if o.passthrough["image/webp"] {
+		return meta.PageEncoding{MaxLongSide: p.maxLongSide, Quality: p.webpQuality, Format: "image/webp"}
+	}
+	return meta.PageEncoding{MaxLongSide: p.maxLongSide, Quality: p.jpegQuality, Format: "image/jpeg"}
+}
+
+func (o pseOpts) pageOptions() library.PageOptions {
+	return library.PageOptions{Passthrough: o.passthrough, Encoding: o.encoding()}
 }
 
 func parsePSEFormats(r *http.Request) (param string, mimes map[string]bool) {
@@ -146,7 +207,7 @@ func (h *Handler) baseFeed(r *http.Request, id, title, kind, pf string) *Feed {
 }
 
 func (h *Handler) root(w http.ResponseWriter, r *http.Request) {
-	pf, _ := parsePSEFormats(r)
+	pf := parsePSE(r).query
 	f := h.baseFeed(r, "root", h.Title, TypeNavigation, pf)
 	f.Author = &Person{Name: auth.UserFrom(r.Context()).OPDSUsername}
 	nav := func(id, title, desc, href, rel string) Entry {
@@ -187,7 +248,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) openSearch(w http.ResponseWriter, r *http.Request) {
-	pf, _ := parsePSEFormats(r)
+	pf := parsePSE(r).query
 	d := OpenSearchDescription{Xmlns: "http://a9.com/-/spec/opensearch/1.1/", ShortName: h.Title,
 		Description: "タイトル・著者・シリーズ・タグ・出版社で検索", InputEncoding: "UTF-8", OutputEncoding: "UTF-8"}
 	d.URL.Type = TypeAcquisition
@@ -205,7 +266,8 @@ func (h *Handler) facets(kind library.FacetKind) http.HandlerFunc {
 	fm := facetMeta[kind]
 	return func(w http.ResponseWriter, r *http.Request) {
 		p := page(r)
-		pf, _ := parsePSEFormats(r)
+		pse := parsePSE(r)
+		pf := pse.query
 		items, total, err := h.Lib.ListFacets(r.Context(), userID(r), kind, PageSize, (p-1)*PageSize)
 		if err != nil {
 			h.fail(w, err)
@@ -213,9 +275,7 @@ func (h *Handler) facets(kind library.FacetKind) http.HandlerFunc {
 		}
 		f := h.baseFeed(r, fm.path, fm.title, TypeNavigation, pf)
 		q := url.Values{}
-		if pf != "" {
-			q.Set("pseFormats", pf)
-		}
+		pse.addTo(q)
 		h.paginate(f, "/opds/"+fm.path, q, p, total, TypeNavigation)
 		for _, it := range items {
 			links := []Link{{Rel: "subsection", Href: h.urlWithPSE(fmt.Sprintf("/opds/%s/%d", fm.path, it.ID), pf),
@@ -288,7 +348,8 @@ func (h *Handler) paginate(f *Feed, basePath string, q url.Values, p, total int,
 
 func (h *Handler) bookList(w http.ResponseWriter, r *http.Request, id, title string, filter library.BookFilter, order library.Order) {
 	p := page(r)
-	pf, passthrough := parsePSEFormats(r)
+	pse := parsePSE(r)
+	pf := pse.query
 	books, total, err := h.Lib.ListBooks(r.Context(), userID(r), filter, order, PageSize, (p-1)*PageSize)
 	if err != nil {
 		h.fail(w, err)
@@ -300,17 +361,16 @@ func (h *Handler) bookList(w http.ResponseWriter, r *http.Request, id, title str
 	if filter.Query != "" {
 		q.Set("q", filter.Query)
 	}
-	if pf != "" {
-		q.Set("pseFormats", pf)
-	}
+	pse.addTo(q)
 	h.paginate(f, r.URL.Path, q, p, total, TypeAcquisition)
 	for _, b := range books {
-		f.Entries = append(f.Entries, h.bookEntry(b, pf, passthrough))
+		f.Entries = append(f.Entries, h.bookEntry(b, pse))
 	}
 	h.write(w, TypeAcquisition, f)
 }
 
-func (h *Handler) bookEntry(b *library.Book, pf string, passthrough map[string]bool) Entry {
+func (h *Handler) bookEntry(b *library.Book, pse pseOpts) Entry {
+	pf := pse.query
 	e := Entry{
 		ID:        "urn:uuid:" + b.ID,
 		Title:     b.Title,
@@ -343,7 +403,7 @@ func (h *Handler) bookEntry(b *library.Book, pf string, passthrough map[string]b
 		stream := Link{
 			Rel:      RelStream,
 			Href:     h.urlWithPSE(base+"/pages/{pageNumber}", pf),
-			Type:     streamMIME(b, passthrough),
+			Type:     pse.streamMIME(b),
 			PSECount: b.PageCount,
 		}
 		if b.LastReadPage > 0 {
@@ -362,6 +422,14 @@ func (h *Handler) bookEntry(b *library.Book, pf string, passthrough map[string]b
 			Type: TypeAcquisition, Title: b.Series.Name})
 	}
 	return e
+}
+
+// streamMIME は stream リンクの type 属性を返す。圧縮配信時は出力形式そのもの。
+func (o pseOpts) streamMIME(b *library.Book) string {
+	if enc := o.encoding(); enc.Enabled() {
+		return enc.ContentType()
+	}
+	return streamMIME(b, o.passthrough)
 }
 
 // streamMIME は OPDS-PSE の stream リンクに付与する type 属性を返す。
@@ -414,8 +482,8 @@ func (h *Handler) pageImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	_, passthrough := parsePSEFormats(r)
-	pg, err := h.Lib.GetPage(r.Context(), uid, b, pageNum, passthrough)
+	opts := parsePSE(r).pageOptions()
+	pg, err := h.Lib.GetPage(r.Context(), uid, b, pageNum, opts)
 	if err != nil {
 		if errors.Is(err, library.ErrNotFound) {
 			http.NotFound(w, r)
@@ -446,6 +514,7 @@ func (h *Handler) pageImage(w http.ResponseWriter, r *http.Request) {
 		if err := h.Lib.UpdateLastRead(r.Context(), uid, b.ID, pageNum+1); err != nil {
 			h.Logger.Warn("update last read", "book", b.ID, "page", pageNum+1, "err", err)
 		}
+		h.Lib.PrefetchAround(uid, b, pageNum, opts)
 	}
 	w.Header().Set("Content-Type", pg.ContentType)
 	if pg.Filename != "" {

@@ -31,7 +31,7 @@ func TestLoadValid(t *testing.T) {
 	if len(c.AllowedEmails) != 2 || c.AllowedEmails[1] != "b@example.com" {
 		t.Errorf("AllowedEmails = %v", c.AllowedEmails)
 	}
-	if c.ScanInterval != time.Hour || c.ScanWorkers != 4 || !c.SecureCookies() {
+	if c.ScanInterval != time.Hour || c.ScanWorkers != 4 || !c.SecureCookies() || c.PageCacheMaxMB != 1024 || c.PagePrefetch != 10 {
 		t.Errorf("defaults not applied: %+v", c)
 	}
 }
@@ -40,11 +40,13 @@ func TestLoadErrors(t *testing.T) {
 	m := validEnv()
 	m["SECRET_KEY"] = "short"
 	delete(m, "ALLOWED_EMAILS")
+	m["PAGE_CACHE_MAX_MB"] = "-1"
+	m["PAGE_PREFETCH"] = "many"
 	_, err := load(env(m))
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	for _, want := range []string{"SECRET_KEY", "ALLOWED_EMAILS"} {
+	for _, want := range []string{"SECRET_KEY", "ALLOWED_EMAILS", "PAGE_CACHE_MAX_MB", "PAGE_PREFETCH"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %s", err, want)
 		}

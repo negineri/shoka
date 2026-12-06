@@ -22,6 +22,7 @@ import (
 
 	"github.com/negineri/shoka/internal/crypto"
 	"github.com/negineri/shoka/internal/db"
+	"github.com/negineri/shoka/internal/meta"
 	"github.com/negineri/shoka/internal/smbfs"
 )
 
@@ -292,11 +293,11 @@ func TestGetPageAndPDFCache(t *testing.T) {
 	if comic == nil || comic.PageCount != 1 {
 		t.Fatalf("comic = %+v", comic)
 	}
-	pg, err := e.svc.GetPage(ctx, 1, comic, 0, nil)
+	pg, err := e.svc.GetPage(ctx, 1, comic, 0, PageOptions{})
 	if err != nil || pg.ContentType != "image/png" || pg.Filename != "i1.png" || !bytes.Equal(pg.Data, pngBuf.Bytes()) {
 		t.Fatalf("GetPage(epub, 0) ct=%q name=%q err=%v", pg.ContentType, pg.Filename, err)
 	}
-	if _, err := e.svc.GetPage(ctx, 1, comic, 1, nil); !errors.Is(err, ErrNotFound) {
+	if _, err := e.svc.GetPage(ctx, 1, comic, 1, PageOptions{}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("out of range: %v", err)
 	}
 
@@ -330,7 +331,7 @@ func TestGetPageAndPDFCache(t *testing.T) {
 			wg.Add(1)
 			go func(page int) {
 				defer wg.Done()
-				res, err := e.svc.GetPage(ctx, 1, pdfBook, page, nil)
+				res, err := e.svc.GetPage(ctx, 1, pdfBook, page, PageOptions{})
 				if err != nil {
 					t.Errorf("GetPage(pdf, %d): %v", page, err)
 					return
@@ -712,5 +713,159 @@ func TestForceScanSource(t *testing.T) {
 	}
 	if _, err := os.Stat(coverPath); err != nil {
 		t.Fatalf("cover not recreated on force scan: %v", err)
+	}
+}
+
+// writeFixedLayoutEPUB は images をページ順に並べた固定レイアウト EPUB を書き出す。
+func writeFixedLayoutEPUB(t *testing.T, p string, images [][]byte) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name string, data []byte) { w, _ := zw.Create(name); w.Write(data) }
+	add("META-INF/container.xml", []byte(`<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>`))
+	var manifest, spine strings.Builder
+	for i, img := range images {
+		fmt.Fprintf(&manifest, `<item id="p%d" href="p%d.xhtml" media-type="application/xhtml+xml"/><item id="i%d" href="i%d.png" media-type="image/png"/>`, i, i, i, i)
+		fmt.Fprintf(&spine, `<itemref idref="p%d"/>`, i)
+		add(fmt.Sprintf("p%d.xhtml", i), fmt.Appendf(nil, `<html><body><img src="i%d.png"/></body></html>`, i))
+		add(fmt.Sprintf("i%d.png", i), img)
+	}
+	add("c.opf", fmt.Appendf(nil, `<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Fixed</dc:title><meta property="rendition:layout">pre-paginated</meta></metadata>
+<manifest>%s</manifest><spine>%s</spine></package>`, manifest.String(), spine.String()))
+	zw.Close()
+	if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// noisyPNG は再圧縮で確実に小さくなる (PNG では圧縮しにくい) 画像を返す。
+func noisyPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	seed := uint32(1)
+	for i := range img.Pix {
+		seed = seed*1664525 + 1013904223
+		img.Pix[i] = uint8(seed >> 24)
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestCompressedPageCacheAndPrefetch(t *testing.T) {
+	ctx := context.Background()
+	var opens atomic.Int32
+	dial := func(ctx context.Context, c smbfs.Config) (smbfs.FS, error) {
+		return countingFS{LocalFS: smbfs.LocalFS{Root: c.Host}, opens: &opens}, nil
+	}
+	e := newEnvWithDial(t, dial)
+	// キャッシュと先読みを有効にした Service に差し替える。
+	box, _ := crypto.New(bytes.Repeat([]byte{1}, 32))
+	svc, err := NewService(Options{Store: NewStore(e.db), Box: box, DataDir: t.TempDir(), Workers: 1, Dial: dial,
+		PageCacheMaxBytes: 64 << 20, PrefetchPages: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.svc = svc
+
+	dir := t.TempDir()
+	var tinyBuf bytes.Buffer
+	png.Encode(&tinyBuf, image.NewRGBA(image.Rect(0, 0, 8, 8)))
+	tiny := tinyBuf.Bytes()
+	writeFixedLayoutEPUB(t, filepath.Join(dir, "fixed.epub"), [][]byte{
+		noisyPNG(t, 300, 200), noisyPNG(t, 200, 300), noisyPNG(t, 200, 300), noisyPNG(t, 200, 300), tiny,
+	})
+	src := e.addSource(t, 1, dir)
+	if _, err := svc.ScanSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	books, _, _ := svc.ListBooks(ctx, 1, BookFilter{}, OrderTitle, 10, 0)
+	if len(books) != 1 || books[0].PageCount != 5 {
+		t.Fatalf("books = %+v", books)
+	}
+	b := books[0]
+	opts := PageOptions{Encoding: meta.PageEncoding{MaxLongSide: 100, Quality: 70, Format: "image/jpeg"}}
+
+	// 1. 縮小 JPEG が返り、ファイル名の拡張子も揃う。
+	pg, err := svc.GetPage(ctx, 1, b, 0, opts)
+	if err != nil || pg.ContentType != "image/jpeg" || pg.Filename != "i0.jpg" {
+		t.Fatalf("GetPage compressed: %+v err=%v", pg, err)
+	}
+	if cfg, err := jpeg.DecodeConfig(bytes.NewReader(pg.Data)); err != nil || cfg.Width != 100 || cfg.Height != 66 {
+		t.Errorf("compressed size = %dx%d err=%v", cfg.Width, cfg.Height, err)
+	}
+
+	// 2. 先読みで後続 2 ページだけがキャッシュされる。
+	svc.PrefetchAround(1, b, 0, opts)
+	svc.prefetch.wg.Wait()
+	for n, want := range []bool{true, true, true, false, false} {
+		k, _ := svc.pageCache.key(b, opts.Encoding, n)
+		if got := svc.pageCache.Has(k); got != want {
+			t.Errorf("page %d cached = %v, want %v", n, got, want)
+		}
+	}
+
+	// 3. キャッシュ済みページは SMB を開かずに返る。
+	opens.Store(0)
+	if _, err := svc.GetPage(ctx, 1, b, 2, opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := opens.Load(); got != 0 {
+		t.Errorf("SMB opens for cached page = %d, want 0", got)
+	}
+
+	// 4. 再圧縮で大きくなる小さな PNG は元データのまま返す。
+	pg, err = svc.GetPage(ctx, 1, b, 4, opts)
+	if err != nil || pg.ContentType != "image/png" || !bytes.Equal(pg.Data, tiny) {
+		t.Errorf("tiny page: ct=%q err=%v", pg.ContentType, err)
+	}
+
+	// 5. 書籍の削除でキャッシュも消える。
+	svc.pageCache.RemoveBook(b.ID)
+	k, _ := svc.pageCache.key(b, opts.Encoding, 0)
+	if svc.pageCache.Has(k) || svc.pageCache.total != 0 {
+		t.Errorf("cache not cleared: total=%d", svc.pageCache.total)
+	}
+}
+
+func TestPageCacheEviction(t *testing.T) {
+	ctx := context.Background()
+	c, err := newPageCache(t.TempDir(), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &Book{ID: "11111111-1111-1111-1111-111111111111", MTime: time.Unix(1, 0), Size: 1}
+	enc := meta.PageEncoding{MaxLongSide: 10, Quality: 10, Format: "image/jpeg"}
+	for n := range 5 {
+		k, _ := c.key(b, enc, n)
+		if _, err := c.Get(ctx, k, func() (*cachedPage, error) {
+			return &cachedPage{data: bytes.Repeat([]byte{byte(n)}, 300), contentType: "image/jpeg"}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// mtime の順序を確実にする。
+		p, _, _ := c.lookup(k)
+		ts := time.Unix(int64(100+n), 0)
+		os.Chtimes(p, ts, ts)
+	}
+	if c.total > 1000 {
+		t.Errorf("total = %d, want <= 1000", c.total)
+	}
+	k4, _ := c.key(b, enc, 4)
+	k0, _ := c.key(b, enc, 0)
+	if !c.Has(k4) || c.Has(k0) {
+		t.Errorf("eviction order wrong: has4=%v has0=%v", c.Has(k4), c.Has(k0))
+	}
+}
+
+func TestPrefetchWindow(t *testing.T) {
+	if got := fmt.Sprint(prefetchWindow(5, 3, 2, 8)); got != "[6 7 4 3]" {
+		t.Errorf("window = %s", got)
+	}
+	if got := fmt.Sprint(prefetchWindow(0, 2, 2, 1)); got != "[]" {
+		t.Errorf("window = %s", got)
 	}
 }

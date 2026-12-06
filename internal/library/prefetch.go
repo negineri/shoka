@@ -1,0 +1,144 @@
+package library
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/negineri/shoka/internal/meta"
+)
+
+const (
+	// prefetchBehind は先読みで前方向に用意するページ数 (見開きの戻りや読み返し用)。
+	prefetchBehind = 2
+	// prefetchWorkers は同時に動かす先読みジョブ数の上限。
+	prefetchWorkers = 2
+	// prefetchTimeout は先読みジョブ 1 件あたりの上限時間。
+	prefetchTimeout = 5 * time.Minute
+)
+
+// prefetcher は圧縮配信中の書籍について、閲覧位置の周辺ページを事前に圧縮してキャッシュする。
+type prefetcher struct {
+	ahead int
+	sem   chan struct{}
+
+	mu   sync.Mutex
+	jobs map[string]*prefetchJob
+	wg   sync.WaitGroup // テスト用に完了待ちできるようにする
+}
+
+// prefetchJob は (ユーザー, 書籍, 圧縮設定) ごとに 1 つだけ動く先読み。
+// 実行中に別ページが要求されると center を更新し、ジョブは新しい位置から続ける。
+type prefetchJob struct {
+	center int
+	moved  bool
+}
+
+func newPrefetcher(ahead int) *prefetcher {
+	return &prefetcher{
+		ahead: ahead,
+		sem:   make(chan struct{}, prefetchWorkers),
+		jobs:  map[string]*prefetchJob{},
+	}
+}
+
+// prefetchWindow は先読み対象のページ番号 (0 始まり) を優先順に返す。中心ページ自体は含めない。
+func prefetchWindow(center, ahead, behind, pageCount int) []int {
+	var out []int
+	for i := 1; i <= ahead && center+i < pageCount; i++ {
+		out = append(out, center+i)
+	}
+	for i := 1; i <= behind && center-i >= 0; i++ {
+		out = append(out, center-i)
+	}
+	return out
+}
+
+// PrefetchAround は圧縮配信で pageNum (0 始まり) が要求されたときに呼び、周辺ページの圧縮をバックグラウンドで始める。
+// 圧縮が無効、キャッシュが無効、先読みが無効のいずれかなら何もしない。
+func (s *Service) PrefetchAround(userID int64, b *Book, pageNum int, opts PageOptions) {
+	p := s.prefetch
+	enc := opts.Encoding
+	if p == nil || p.ahead <= 0 || !enc.Enabled() || !s.pageCache.enabled() || b.PageCount <= 1 {
+		return
+	}
+	key := fmt.Sprintf("%d/%s/%s-%d-%d", userID, b.ID, enc.ContentType(), enc.MaxLongSide, enc.Quality)
+	p.mu.Lock()
+	if job, ok := p.jobs[key]; ok {
+		if job.center != pageNum {
+			job.center, job.moved = pageNum, true
+		}
+		p.mu.Unlock()
+		return
+	}
+	job := &prefetchJob{center: pageNum}
+	p.jobs[key] = job
+	p.wg.Add(1)
+	p.mu.Unlock()
+
+	book := *b
+	go s.runPrefetch(key, job, userID, &book, enc)
+}
+
+func (s *Service) runPrefetch(key string, job *prefetchJob, userID int64, b *Book, enc meta.PageEncoding) {
+	p := s.prefetch
+	defer p.wg.Done()
+	defer func() {
+		p.mu.Lock()
+		delete(p.jobs, key)
+		p.mu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), prefetchTimeout)
+	defer cancel()
+	select {
+	case p.sem <- struct{}{}:
+		defer func() { <-p.sem }()
+	case <-ctx.Done():
+		return
+	}
+
+	src := s.newPageSource(ctx, userID, b)
+	defer src.close()
+
+	for {
+		p.mu.Lock()
+		center := job.center
+		job.moved = false
+		p.mu.Unlock()
+
+		moved := false
+		for _, n := range prefetchWindow(center, p.ahead, prefetchBehind, b.PageCount) {
+			p.mu.Lock()
+			moved = job.moved
+			p.mu.Unlock()
+			if moved {
+				break
+			}
+			k, err := s.pageCache.key(b, enc, n)
+			if err != nil {
+				return
+			}
+			if s.pageCache.Has(k) {
+				continue
+			}
+			if _, err := s.getCompressedPage(ctx, src, n, enc); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				s.log.Debug("prefetch page", "book", b.ID, "page", n, "err", err)
+			}
+		}
+		if !moved {
+			// 窓を処理し終えた後に位置が変わっていなければ終了する。
+			p.mu.Lock()
+			if !job.moved {
+				delete(p.jobs, key)
+				p.mu.Unlock()
+				return
+			}
+			p.mu.Unlock()
+		}
+	}
+}

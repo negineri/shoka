@@ -125,12 +125,31 @@ func ParseEPUB(r io.ReaderAt, size int64, filename string) (*Book, error) {
 // ExtractEPUBPage は EPUB 内の指定エントリ (画像) だけを読み出す。
 // archive/zip の ReaderAt により中央ディレクトリと対象エントリだけを Range 読みする。
 func ExtractEPUBPage(r io.ReaderAt, size int64, entryPath string) ([]byte, error) {
+	entries, err := OpenEPUBEntries(r, size)
+	if err != nil {
+		return nil, err
+	}
+	return entries.Read(entryPath)
+}
+
+// EPUBEntries は中央ディレクトリを読み込み済みの EPUB。複数エントリを続けて読み出すときに使う。
+type EPUBEntries struct {
+	zr *zip.Reader
+}
+
+// OpenEPUBEntries は EPUB の中央ディレクトリだけを読み込む。
+func OpenEPUBEntries(r io.ReaderAt, size int64) (*EPUBEntries, error) {
 	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return nil, fmt.Errorf("open zip: %w", err)
 	}
+	return &EPUBEntries{zr: zr}, nil
+}
+
+// Read は指定エントリを読み出す。完全一致がなければ大文字小文字を無視して探す。
+func (e *EPUBEntries) Read(entryPath string) ([]byte, error) {
 	var fallback *zip.File
-	for _, f := range zr.File {
+	for _, f := range e.zr.File {
 		if f.Name == entryPath {
 			return readEntry(f)
 		}

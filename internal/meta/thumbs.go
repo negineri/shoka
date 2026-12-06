@@ -296,12 +296,36 @@ func encodeScaled(img image.Image, maxH int) ([]byte, error) {
 		w = max(1, w*maxH/h)
 		h = maxH
 	}
+	return encodeJPEG(scaleOnWhite(img, w, h), 85)
+}
+
+// fitLongSide は長辺が maxLong 以下になる寸法を返す (拡大はしない)。maxLong <= 0 なら元の寸法。
+func fitLongSide(w, h, maxLong int) (int, int) {
+	if maxLong <= 0 || (w <= maxLong && h <= maxLong) {
+		return w, h
+	}
+	if w >= h {
+		return maxLong, max(1, h*maxLong/w)
+	}
+	return max(1, w*maxLong/h), maxLong
+}
+
+// scaleOnWhite は img を w x h に縮小し、白背景に合成した RGBA を返す (透過 PNG 等は白背景になる)。
+func scaleOnWhite(img image.Image, w, h int) *image.RGBA {
+	b := img.Bounds()
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	// 透過 PNG 等は白背景に合成する。
 	draw.Draw(dst, dst.Bounds(), &image.Uniform{C: color.White}, image.Point{}, draw.Src)
-	draw.CatmullRom.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
+	if w == b.Dx() && h == b.Dy() {
+		draw.Draw(dst, dst.Bounds(), img, b.Min, draw.Over)
+	} else {
+		draw.CatmullRom.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
+	}
+	return dst
+}
+
+func encodeJPEG(img image.Image, quality int) ([]byte, error) {
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 85}); err != nil {
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil

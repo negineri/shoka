@@ -78,6 +78,9 @@ func run() error {
 		Workers:      cfg.ScanWorkers,
 		AllowedHosts: cfg.SMBAllowedHosts,
 		Logger:       logger,
+
+		PageCacheMaxBytes: int64(cfg.PageCacheMaxMB) << 20,
+		PrefetchPages:     cfg.PagePrefetch,
 	})
 	if err != nil {
 		return err

@@ -31,6 +31,8 @@ type Config struct {
 	SMBAllowedHosts   []string
 	LogLevel          string
 	SessionTTL        time.Duration
+	PageCacheMaxMB    int
+	PagePrefetch      int
 }
 
 // Load は環境変数から設定を読み込み、検証する。
@@ -101,6 +103,12 @@ func load(getenv func(string) string) (*Config, error) {
 			c.ScanWorkers = n
 		}
 	}
+	if c.PageCacheMaxMB, err = parseNonNegative(getenv("PAGE_CACHE_MAX_MB"), 1024); err != nil {
+		errs = append(errs, fmt.Errorf("PAGE_CACHE_MAX_MB: %w", err))
+	}
+	if c.PagePrefetch, err = parseNonNegative(getenv("PAGE_PREFETCH"), 10); err != nil {
+		errs = append(errs, fmt.Errorf("PAGE_PREFETCH: %w", err))
+	}
 	if v := getenv("TRUST_PROXY_HEADERS"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -121,6 +129,18 @@ func (c *Config) SecureCookies() bool { return c.BaseURL.Scheme == "https" }
 // URL は BASE_URL を基準に絶対 URL を組み立てる。
 func (c *Config) URL(path string) string {
 	return c.BaseURL.String() + path
+}
+
+// parseNonNegative は 0 以上の整数を読む。空なら def。
+func parseNonNegative(v string, def int) (int, error) {
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("must be a non-negative integer: %q", v)
+	}
+	return n, nil
 }
 
 func withDefault(v, def string) string {

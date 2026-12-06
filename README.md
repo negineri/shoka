@@ -20,6 +20,7 @@ SMB 共有に保存した電子書籍 (EPUB / PDF) を、ユーザー毎に OPDS
 
 - `shoka.db`: SQLite (ユーザー、セッション、アプリパスワードのハッシュ、ソース設定、書籍メタデータ)
 - `covers/<user_id>/`: 表紙とサムネイルのキャッシュ
+- `cache/pdf/`, `cache/pages/`: ページ配信用の PDF と圧縮済みページ画像のキャッシュ (削除しても再生成されます)
 
 ## 設定 (環境変数)
 
@@ -42,6 +43,8 @@ SMB 共有に保存した電子書籍 (EPUB / PDF) を、ユーザー毎に OPDS
 | `SESSION_TTL` | | `168h` | ブラウザセッションの有効期間 |
 | `TRUST_PROXY_HEADERS` | | `false` | `X-Forwarded-For` をレートリミットのクライアント IP 判定に使う |
 | `LOG_LEVEL` | | `info` | `debug` でアクセスログを出力 |
+| `PAGE_CACHE_MAX_MB` | | `1024` | 圧縮済みページ画像 (`pseQuality`) のディスクキャッシュ上限 (MiB)。`0` でキャッシュと先読みを無効化 |
+| `PAGE_PREFETCH` | | `10` | 圧縮配信時に、閲覧中ページの後ろを何ページ先読みして圧縮しておくか。`0` で無効 |
 
 ※ `ALLOWED_EMAILS` と `ALLOWED_GROUPS` のどちらかは必須です。
 
@@ -53,7 +56,7 @@ IdP 側ではリダイレクト URI に `${BASE_URL}/auth/callback` を登録し
 docker compose -f compose.example.yaml up -d --build
 ```
 
-PDF のメタデータ抽出と表紙生成に poppler-utils (`pdfinfo`, `pdftoppm`)、JPEG XL / AVIF 表紙の変換に `libjxl-tools` (`djxl`, `jxlinfo`) / `libavif-bin` (`avifdec`) を使います。Docker イメージには同梱済みです。ローカルで直接動かす場合は必要に応じてインストールしてください。
+PDF のメタデータ抽出と表紙生成に poppler-utils (`pdfinfo`, `pdftoppm`)、JPEG XL / AVIF 表紙の変換に `libjxl-tools` (`djxl`, `jxlinfo`) / `libavif-bin` (`avifdec`)、圧縮配信の WebP 出力に `webp` (`cwebp`) を使います。Docker イメージには同梱済みです。ローカルで直接動かす場合は必要に応じてインストールしてください。
 
 ```bash
 go run ./cmd/shoka
@@ -65,6 +68,19 @@ go run ./cmd/shoka
 2. 「ライブラリ」で SMB 共有を登録します (サーバー、共有名、共有内のフォルダ、ユーザー名、パスワード)。保存時に接続テストを行い、成功するとバックグラウンドでスキャンが始まります。
 3. 「アプリパスワード」で端末用のパスワードを発行します (表示は発行時の 1 回のみ)。
 4. ComicShare で OPDS サーバーを追加し、URL `${BASE_URL}/opds`、ユーザー名 (画面に表示される OPDS ユーザー名)、アプリパスワードを入力します。
+
+## OPDS URL のオプション
+
+OPDS URL にクエリパラメータを付けると、ページ配信 (OPDS-PSE) の方式を変えられます。指定した値はカタログ内のすべてのリンクに引き継がれます。
+
+| パラメータ | 値 | 説明 |
+| --- | --- | --- |
+| `pseFormats` | `jxl`, `webp`, `avif` (カンマ区切り) | 指定した形式のページ画像を JPEG に変換せずそのまま配信します。クライアントが対応している場合のみ指定してください |
+| `pseQuality` | `low` / `medium` | ページ画像を縮小・再圧縮して配信します (モバイル回線向け)。`low` は長辺 1600px・品質低め、`medium` は長辺 2048px・品質中程度。`pseFormats` に `webp` を含めると JPEG より小さい WebP で配信します |
+
+圧縮したページはサーバーにキャッシュされ、本を開くと後続ページも先読みして圧縮しておくため、2 ページ目以降は待たずに表示されます。元画像の方が小さい場合は元画像をそのまま返します。
+
+モバイル回線用には、ComicShare に同じサーバーをもう 1 つ登録し、URL を `${BASE_URL}/opds?pseQuality=low` (WebP 対応なら `${BASE_URL}/opds?pseQuality=low&pseFormats=webp`) にしておくと Wi-Fi 用と使い分けられます。
 
 ## メタデータ
 

@@ -25,11 +25,25 @@ type PageData struct {
 	Filename    string
 }
 
+// PageOptions はページ画像の配信方法。
+type PageOptions struct {
+	// Passthrough は無変換で返してよい非汎用形式 (image/jxl 等)。
+	Passthrough map[string]bool
+	// Encoding が有効なら縮小・再圧縮した画像を返す (結果はディスクにキャッシュする)。
+	Encoding meta.PageEncoding
+}
+
 // GetPage は書籍の指定ページ (0 始まり) の画像を返す。
-// JPEG / PNG / GIF と passthroughMIMEs に含まれる形式は無変換で返し、それ以外は JPEG に変換する。
-func (s *Service) GetPage(ctx context.Context, userID int64, b *Book, pageNum int, passthroughMIMEs map[string]bool) (*PageData, error) {
+// opts.Encoding が有効なら縮小・再圧縮した画像を返す。
+// そうでなければ JPEG / PNG / GIF と opts.Passthrough に含まれる形式は無変換で返し、それ以外は JPEG に変換する。
+func (s *Service) GetPage(ctx context.Context, userID int64, b *Book, pageNum int, opts PageOptions) (*PageData, error) {
 	if b.PageCount <= 0 || pageNum < 0 || pageNum >= b.PageCount {
 		return nil, ErrNotFound
+	}
+	if opts.Encoding.Enabled() {
+		src := s.newPageSource(ctx, userID, b)
+		defer src.close()
+		return s.getCompressedPage(ctx, src, pageNum, opts.Encoding)
 	}
 	switch b.MIME {
 	case meta.MIMEEPUB:
@@ -47,7 +61,7 @@ func (s *Service) GetPage(ctx context.Context, userID int64, b *Book, pageNum in
 			return nil, err
 		}
 		mime := meta.DetectImageMIME(raw, page.MediaType)
-		if meta.IsUniversalImageMIME(mime) || passthroughMIMEs[mime] {
+		if meta.IsUniversalImageMIME(mime) || opts.Passthrough[mime] {
 			return &PageData{
 				Data:        raw,
 				ContentType: mime,
@@ -71,17 +85,127 @@ func (s *Service) GetPage(ctx context.Context, userID int64, b *Book, pageNum in
 		if err != nil {
 			return nil, err
 		}
-		jpg, err := meta.RenderPDFPage(ctx, localPath, pageNum+1)
+		jpg, ct, err := meta.RenderPDFPage(ctx, localPath, pageNum+1, meta.PageEncoding{})
 		if err != nil {
 			return nil, err
 		}
 		return &PageData{
 			Data:        jpg,
-			ContentType: "image/jpeg",
-			Filename:    pageFilename("", "image/jpeg", pageNum),
+			ContentType: ct,
+			Filename:    pageFilename("", ct, pageNum),
 		}, nil
 	}
 	return nil, ErrNotFound
+}
+
+// pageSource は 1 冊の書籍からページを続けて取り出すためのハンドル。
+// EPUB は最初に必要になった時点で SMB 接続を開き、zip の中央ディレクトリを 1 回だけ読む。
+type pageSource struct {
+	s      *Service
+	ctx    context.Context
+	userID int64
+	b      *Book
+
+	file    *BookFile
+	entries *meta.EPUBEntries
+}
+
+func (s *Service) newPageSource(ctx context.Context, userID int64, b *Book) *pageSource {
+	return &pageSource{s: s, ctx: ctx, userID: userID, b: b}
+}
+
+func (ps *pageSource) epub() (*meta.EPUBEntries, error) {
+	if ps.entries != nil {
+		return ps.entries, nil
+	}
+	f, err := ps.s.OpenBook(ps.ctx, ps.userID, ps.b)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := meta.OpenEPUBEntries(f, ps.b.Size)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	ps.file, ps.entries = f, entries
+	return entries, nil
+}
+
+func (ps *pageSource) pdf() (string, error) {
+	return ps.s.pdfCache.Get(ps.ctx, ps.b, func() (*BookFile, error) {
+		return ps.s.OpenBook(ps.ctx, ps.userID, ps.b)
+	})
+}
+
+func (ps *pageSource) close() {
+	if ps.file != nil {
+		ps.file.Close()
+		ps.file, ps.entries = nil, nil
+	}
+}
+
+// getCompressedPage は圧縮済みページをキャッシュから返す。未キャッシュなら生成して保存する。
+func (s *Service) getCompressedPage(ctx context.Context, src *pageSource, pageNum int, enc meta.PageEncoding) (*PageData, error) {
+	b := src.b
+	var entry meta.Page
+	switch b.MIME {
+	case meta.MIMEEPUB:
+		var err error
+		if entry, err = s.GetBookPage(ctx, src.userID, b.ID, pageNum); err != nil {
+			return nil, err
+		}
+	case meta.MIMEPDF:
+	default:
+		return nil, ErrNotFound
+	}
+	key, err := s.pageCache.key(b, enc, pageNum)
+	if err != nil {
+		return nil, err
+	}
+	page, err := s.pageCache.Get(ctx, key, func() (*cachedPage, error) {
+		return renderCompressedPage(ctx, src, entry, pageNum, enc)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &PageData{
+		Data:        page.data,
+		ContentType: page.contentType,
+		Filename:    pageFilename(entry.EntryPath, page.contentType, pageNum),
+	}, nil
+}
+
+func renderCompressedPage(ctx context.Context, src *pageSource, entry meta.Page, pageNum int, enc meta.PageEncoding) (*cachedPage, error) {
+	if src.b.MIME == meta.MIMEPDF {
+		localPath, err := src.pdf()
+		if err != nil {
+			return nil, err
+		}
+		data, ct, err := meta.RenderPDFPage(ctx, localPath, pageNum+1, enc)
+		if err != nil {
+			return nil, err
+		}
+		return &cachedPage{data: data, contentType: ct}, nil
+	}
+	entries, err := src.epub()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := entries.Read(entry.EntryPath)
+	if err != nil {
+		return nil, err
+	}
+	mime := meta.DetectImageMIME(raw, entry.MediaType)
+	data, ct, err := meta.CompressPage(ctx, raw, mime, enc)
+	if err != nil {
+		return nil, err
+	}
+	// 元が既に小さい画像は再圧縮で大きくなることがある。そのまま返せる形式なら元データを使う。
+	// (パススルー指定に依存させないことで、キャッシュ内容がクライアントの pseFormats に左右されない)
+	if len(data) >= len(raw) && (meta.IsUniversalImageMIME(mime) || mime == enc.ContentType()) {
+		return &cachedPage{data: raw, contentType: mime}, nil
+	}
+	return &cachedPage{data: data, contentType: ct}, nil
 }
 
 // pageFilename は EPUB のエントリパスと配信する Content-Type からページファイル名を決める。

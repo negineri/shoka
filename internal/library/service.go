@@ -27,6 +27,8 @@ type Service struct {
 	dial         smbfs.Dialer
 	covers       *Covers
 	pdfCache     *pdfCache
+	pageCache    *pageCache
+	prefetch     *prefetcher
 	tmpDir       string
 	allowedHosts []string
 	log          *slog.Logger
@@ -45,6 +47,10 @@ type Options struct {
 	Workers      int
 	AllowedHosts []string
 	Logger       *slog.Logger
+	// PageCacheMaxBytes は圧縮済みページキャッシュの上限。0 以下ならキャッシュしない。
+	PageCacheMaxBytes int64
+	// PrefetchPages は圧縮配信時に先読みする後続ページ数。0 以下なら先読みしない。
+	PrefetchPages int
 }
 
 // NewService creates a Service.
@@ -66,12 +72,18 @@ func NewService(o Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	pages, err := newPageCache(filepath.Join(o.DataDir, "cache", "pages"), o.PageCacheMaxBytes)
+	if err != nil {
+		return nil, err
+	}
 	return &Service{
 		Store:        o.Store,
 		box:          o.Box,
 		dial:         o.Dial,
 		covers:       &Covers{Dir: filepath.Join(o.DataDir, "covers")},
 		pdfCache:     cache,
+		pageCache:    pages,
+		prefetch:     newPrefetcher(o.PrefetchPages),
 		tmpDir:       tmp,
 		allowedHosts: o.AllowedHosts,
 		log:          o.Logger,
@@ -180,6 +192,7 @@ func (s *Service) DeleteSourceAndCovers(ctx context.Context, userID, id int64) e
 	for _, bid := range ids {
 		s.covers.Remove(userID, bid)
 		s.pdfCache.RemoveBook(bid)
+		s.pageCache.RemoveBook(bid)
 	}
 	return nil
 }
@@ -352,6 +365,7 @@ func (s *Service) scanSource(ctx context.Context, src *Source, force bool) (Scan
 	for _, id := range removed {
 		s.covers.Remove(src.UserID, id)
 		s.pdfCache.RemoveBook(id)
+		s.pageCache.RemoveBook(id)
 	}
 	stats.Removed = len(removed)
 
@@ -406,6 +420,7 @@ func (s *Service) indexFile(ctx context.Context, fs smbfs.FS, src *Source, e smb
 	rec := &BookRecord{ID: id, UserID: src.UserID, SourceID: src.ID, RelPath: e.RelPath, MIME: mime,
 		Size: e.Size, MTime: e.ModTime.Unix(), PageCount: book.PageCount, Pages: book.Pages, Meta: book.Metadata}
 	s.pdfCache.RemoveBook(id)
+	s.pageCache.RemoveBook(id)
 	if book.Cover != nil {
 		if err := s.covers.Save(ctx, src.UserID, id, book.Cover); err != nil {
 			if mime == meta.MIMEEPUB && s.saveEPUBFallbackCover(ctx, fs, e, src.UserID, id) {
