@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -534,5 +535,81 @@ func TestEPUBFallbackCovers(t *testing.T) {
 	fallbacks = EPUBFallbackCovers(r, r.Size(), 5)
 	if len(fallbacks) != 2 || !bytes.Equal(fallbacks[0], img2) || !bytes.Equal(fallbacks[1], img3) {
 		t.Fatalf("fallbacks(5) = len %d, want [img2, img3]", len(fallbacks))
+	}
+}
+
+func injectPNGChunk(t *testing.T, src []byte, ctype string, data []byte, crc uint32) []byte {
+	t.Helper()
+	if len(ctype) != 4 {
+		t.Fatalf("invalid chunk type %q", ctype)
+	}
+	// IHDR (8 + 12 + 13 = 33 bytes) の直後に挿入する。
+	ihdrEnd := 8 + 12 + int(binary.BigEndian.Uint32(src[8:12]))
+	var chunk bytes.Buffer
+	_ = binary.Write(&chunk, binary.BigEndian, uint32(len(data)))
+	chunk.WriteString(ctype)
+	chunk.Write(data)
+	_ = binary.Write(&chunk, binary.BigEndian, crc)
+
+	out := make([]byte, 0, len(src)+chunk.Len())
+	out = append(out, src[:ihdrEnd]...)
+	out = append(out, chunk.Bytes()...)
+	out = append(out, src[ihdrEnd:]...)
+	return out
+}
+
+func TestImagesPNGBadAncillaryCRC(t *testing.T) {
+	ctx := context.Background()
+	base := pngBytes(t, 300, 2000)
+
+	// 補助チャンク (tEXt / iTXt) に不正な CRC を埋め込む。
+	withBadAncillary := injectPNGChunk(t, base, "tEXt", []byte("Comment\x00bad"), 0xdeadbeef)
+	withBadAncillary = injectPNGChunk(t, withBadAncillary, "iTXt", []byte("XML:com.adobe.xmp\x00\x00\x00\x00\x00<x/>"), 0x12345678)
+
+	// 標準の image.Decode だけでは失敗する前提を確認。
+	if _, _, err := image.Decode(bytes.NewReader(withBadAncillary)); err == nil {
+		t.Fatal("expected image.Decode to fail on bad ancillary CRC")
+	}
+
+	cover, thumb, err := Images(ctx, withBadAncillary)
+	if err != nil {
+		t.Fatalf("Images failed on bad ancillary CRC: %v", err)
+	}
+	for _, tc := range []struct {
+		data []byte
+		h    int
+	}{{cover, CoverMaxHeight}, {thumb, ThumbMaxHeight}} {
+		img, err := jpeg.Decode(bytes.NewReader(tc.data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if img.Bounds().Dy() != tc.h {
+			t.Errorf("height = %d, want %d", img.Bounds().Dy(), tc.h)
+		}
+	}
+
+	jpg, err := ConvertPageToJPEG(ctx, withBadAncillary, "image/png")
+	if err != nil {
+		t.Fatalf("ConvertPageToJPEG failed on bad ancillary CRC: %v", err)
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(jpg)); err != nil {
+		t.Fatalf("converted JPEG invalid: %v", err)
+	}
+
+	// 必須チャンク (IDAT) の CRC が壊れている場合は引き続きエラーになること。
+	badCritical := append([]byte(nil), base...)
+	idatPos := bytes.Index(badCritical, []byte("IDAT"))
+	if idatPos < 4 {
+		t.Fatal("IDAT chunk not found")
+	}
+	idatLen := int(binary.BigEndian.Uint32(badCritical[idatPos-4 : idatPos]))
+	badCritical[idatPos+4+idatLen] ^= 0xff
+	if _, _, err := Images(ctx, badCritical); err == nil {
+		t.Error("expected error on bad IDAT CRC")
+	}
+
+	// 途中で切れた PNG でもパニックせずエラーになること。
+	if _, _, err := Images(ctx, withBadAncillary[:40]); err == nil {
+		t.Error("expected error on truncated PNG")
 	}
 }
