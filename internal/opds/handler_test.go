@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -675,5 +676,114 @@ func TestOPDSPSEStreamLinkType(t *testing.T) {
 	}
 	if gotJXL["JXL Book"] != "image/jxl" {
 		t.Errorf("pseFormats=jxl JXL Book stream type = %q, want image/jxl", gotJXL["JXL Book"])
+	}
+}
+
+func TestOPDSPSEQuality(t *testing.T) {
+	ctx := context.Background()
+	d, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	box, _ := crypto.New(bytes.Repeat([]byte{6}, 32))
+	lib, err := library.NewService(library.Options{Store: library.NewStore(d), Box: box, DataDir: t.TempDir(),
+		PageCacheMaxBytes: 64 << 20,
+		Dial:              func(ctx context.Context, c smbfs.Config) (smbfs.FS, error) { return smbfs.LocalFS{Root: c.Host}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := auth.NewStore(d)
+	u, _ := as.UpsertUser(ctx, "sub-u", "", "", "alice")
+	pw, _ := as.CreateAppPassword(ctx, u.ID, "")
+
+	// 長辺 2000px の画像 1 枚の固定レイアウト EPUB (再圧縮で確実に小さくなるようノイズを入れる)。
+	img := image.NewRGBA(image.Rect(0, 0, 1000, 2000))
+	seed := uint32(7)
+	for i := range img.Pix {
+		seed = seed*1664525 + 1013904223
+		img.Pix[i] = uint8(seed >> 24)
+	}
+	var pngBuf bytes.Buffer
+	png.Encode(&pngBuf, img)
+	dir := t.TempDir()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name string, data []byte) { w, _ := zw.Create(name); w.Write(data) }
+	add("META-INF/container.xml", []byte(`<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>`))
+	add("c.opf", []byte(`<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Big</dc:title><meta property="rendition:layout">pre-paginated</meta></metadata>
+<manifest><item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/><item id="i1" href="big.png" media-type="image/png"/></manifest>
+<spine><itemref idref="p1"/></spine></package>`))
+	add("p1.xhtml", []byte(`<html><body><img src="big.png"/></body></html>`))
+	add("big.png", pngBuf.Bytes())
+	zw.Close()
+	os.WriteFile(filepath.Join(dir, "big.epub"), buf.Bytes(), 0o644)
+
+	id, _ := lib.CreateSource(ctx, &library.Source{UserID: u.ID, Name: "s", Host: dir, Share: "s", SMBUser: "u", Enabled: true})
+	enc, _ := lib.SealPassword(id, "pw")
+	lib.SetSourcePassword(ctx, u.ID, id, enc)
+	src, _ := lib.GetSource(ctx, u.ID, id)
+	if _, err := lib.ScanSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	books, _, _ := lib.ListBooks(ctx, u.ID, library.BookFilter{}, library.OrderTitle, 10, 0)
+	bookID := books[0].ID
+
+	mux := http.NewServeMux()
+	ba := &auth.BasicAuth{Store: as, Limiter: auth.NewRateLimiter(100, 0), Realm: "OPDS"}
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	(&Handler{Lib: lib, BaseURL: srv.URL, Title: "Test", Logger: slog.New(slog.DiscardHandler)}).Register(mux, ba.Wrap)
+	fx := &fixture{srv: srv, pw: map[string]string{"alice": pw}}
+
+	// 1. pseQuality は正規化して pseFormats と共に全リンクへ引き継ぐ。不正値は無視する。
+	rootBody, _ := io.ReadAll(fx.get(t, "alice", "/opds?pseQuality=LOW&pseFormats=jxl").Body)
+	for _, want := range []string{`/opds/all?pseFormats=jxl&amp;pseQuality=low`, `/opds/search?q={searchTerms}&amp;pseFormats=jxl&amp;pseQuality=low`} {
+		if !strings.Contains(string(rootBody), want) {
+			t.Errorf("root feed missing %q: %s", want, rootBody)
+		}
+	}
+	bogusBody, _ := io.ReadAll(fx.get(t, "alice", "/opds?pseQuality=ultra").Body)
+	if !strings.Contains(string(bogusBody), `/opds/all"`) {
+		t.Errorf("invalid pseQuality leaked: %s", bogusBody)
+	}
+
+	// 2. stream リンクは圧縮後の形式 (JPEG) を示し、pseQuality を引き継ぐ。
+	feed := decodeFeed(t, fx.get(t, "alice", "/opds/all?pseQuality=low"))
+	var stream *Link
+	for i, l := range feed.Entries[0].Links {
+		if l.Rel == RelStream {
+			stream = &feed.Entries[0].Links[i]
+		}
+	}
+	if stream == nil || stream.Type != "image/jpeg" || !strings.HasSuffix(stream.Href, "/pages/{pageNumber}?pseQuality=low") {
+		t.Fatalf("stream link = %+v", stream)
+	}
+	if got := decodeFeed(t, fx.get(t, "alice", "/opds/all?pseQuality=low&pseFormats=webp")).Entries[0].Links; !slices.ContainsFunc(got, func(l Link) bool {
+		return l.Rel == RelStream && l.Type == "image/webp"
+	}) {
+		t.Errorf("webp stream type missing: %+v", got)
+	}
+
+	// 3. ページは長辺 1600px の JPEG に縮小される。無指定なら元の PNG。
+	res := fx.get(t, "alice", "/opds/books/"+bookID+"/pages/0?pseQuality=low")
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("compressed page: status=%d ct=%q", res.StatusCode, res.Header.Get("Content-Type"))
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(body))
+	if err != nil || cfg.Width != 800 || cfg.Height != 1600 {
+		t.Errorf("compressed page = %dx%d err=%v, want 800x1600", cfg.Width, cfg.Height, err)
+	}
+	if len(body) >= pngBuf.Len() {
+		t.Errorf("compressed page not smaller: %d >= %d", len(body), pngBuf.Len())
+	}
+	if cd := res.Header.Get("Content-Disposition"); !strings.Contains(cd, `filename="big.jpg"`) {
+		t.Errorf("Content-Disposition = %q", cd)
+	}
+	raw := fx.get(t, "alice", "/opds/books/"+bookID+"/pages/0")
+	if raw.Header.Get("Content-Type") != "image/png" {
+		t.Errorf("uncompressed page ct = %q", raw.Header.Get("Content-Type"))
 	}
 }

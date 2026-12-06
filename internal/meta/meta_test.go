@@ -193,7 +193,7 @@ func TestParsePDF(t *testing.T) {
 	if b.PageCount != 1 {
 		t.Errorf("PageCount = %d, want 1", b.PageCount)
 	}
-	pageJPG, err := RenderPDFPage(context.Background(), p, 1)
+	pageJPG, _, err := RenderPDFPage(context.Background(), p, 1, PageEncoding{})
 	if err != nil {
 		t.Fatalf("RenderPDFPage: %v", err)
 	}
@@ -673,5 +673,54 @@ func TestEPUBEntryTooLargeAndRenderErrorPage(t *testing.T) {
 	}
 	if img.Bounds().Dx() <= 0 || img.Bounds().Dy() <= 0 {
 		t.Fatalf("unexpected bounds: %v", img.Bounds())
+	}
+}
+
+func TestCompressPage(t *testing.T) {
+	ctx := context.Background()
+	enc := PageEncoding{MaxLongSide: 100, Quality: 70, Format: "image/jpeg"}
+
+	// 横長の画像は幅が長辺として縮小される。
+	out, ct, err := CompressPage(ctx, pngBytes(t, 300, 150), "", enc)
+	if err != nil || ct != "image/jpeg" {
+		t.Fatalf("CompressPage: ct=%q err=%v", ct, err)
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(out))
+	if err != nil || cfg.Width != 100 || cfg.Height != 50 {
+		t.Errorf("landscape: %dx%d err=%v, want 100x50", cfg.Width, cfg.Height, err)
+	}
+
+	// 長辺上限より小さい画像は拡大しない。
+	out, _, err = CompressPage(ctx, pngBytes(t, 40, 60), "", enc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := jpeg.DecodeConfig(bytes.NewReader(out)); err != nil || cfg.Width != 40 || cfg.Height != 60 {
+		t.Errorf("small: %dx%d err=%v, want 40x60", cfg.Width, cfg.Height, err)
+	}
+
+	// WebP 出力 (cwebp が必要)。
+	if _, err := exec.LookPath("cwebp"); err != nil {
+		t.Skip("cwebp not installed")
+	}
+	out, ct, err = CompressPage(ctx, pngBytes(t, 150, 300), "", PageEncoding{MaxLongSide: 100, Quality: 65, Format: "image/webp"})
+	if err != nil || ct != "image/webp" || DetectImageMIME(out, "") != "image/webp" {
+		t.Fatalf("webp: ct=%q err=%v", ct, err)
+	}
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(out)); err != nil || cfg.Width != 50 || cfg.Height != 100 {
+		t.Errorf("webp: %dx%d err=%v, want 50x100", cfg.Width, cfg.Height, err)
+	}
+}
+
+func TestFitLongSide(t *testing.T) {
+	for _, tc := range []struct{ w, h, max, ww, wh int }{
+		{3000, 2000, 1600, 1600, 1066},
+		{2000, 3000, 1600, 1066, 1600},
+		{800, 600, 1600, 800, 600},
+		{800, 600, 0, 800, 600},
+	} {
+		if w, h := fitLongSide(tc.w, tc.h, tc.max); w != tc.ww || h != tc.wh {
+			t.Errorf("fitLongSide(%d,%d,%d) = %d,%d want %d,%d", tc.w, tc.h, tc.max, w, h, tc.ww, tc.wh)
+		}
 	}
 }

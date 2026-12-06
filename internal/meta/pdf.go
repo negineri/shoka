@@ -26,18 +26,42 @@ func ParsePDF(ctx context.Context, localPath, filename string) (*Book, error) {
 	meta, pages := parsePDFInfo(info)
 	book := &Book{Metadata: meta, PageCount: pages}
 	book.Normalize(filename)
-	if cover, err := renderPDFPageScaled(ctx, localPath, 1, 1200); err == nil {
+	if cover, err := renderPDFPageScaled(ctx, localPath, 1, 1200, 85); err == nil {
 		book.Cover = cover
 	}
 	return book, nil
 }
 
-// RenderPDFPage はローカルの PDF ファイルの指定ページ (1 始まり) を JPEG として描画する。
-func RenderPDFPage(ctx context.Context, localPath string, page int) ([]byte, error) {
+// RenderPDFPage はローカルの PDF ファイルの指定ページ (1 始まり) を画像として描画する。
+// enc が無効 (ゼロ値) なら長辺 2048px の JPEG (品質 85)。戻り値は画像データと Content-Type。
+func RenderPDFPage(ctx context.Context, localPath string, page int, enc PageEncoding) ([]byte, string, error) {
 	if page < 1 {
-		return nil, fmt.Errorf("invalid page number: %d", page)
+		return nil, "", fmt.Errorf("invalid page number: %d", page)
 	}
-	return renderPDFPageScaled(ctx, localPath, page, 2048)
+	if !enc.Enabled() {
+		out, err := renderPDFPageScaled(ctx, localPath, page, 2048, 85)
+		return out, "image/jpeg", err
+	}
+	if enc.ContentType() == "image/webp" {
+		out, err := renderPDFPageWebP(ctx, localPath, page, enc)
+		return out, "image/webp", err
+	}
+	out, err := renderPDFPageScaled(ctx, localPath, page, enc.MaxLongSide, enc.Quality)
+	return out, "image/jpeg", err
+}
+
+// renderPDFPageWebP は pdftoppm で PNG に描画してから cwebp で WebP に変換する。
+func renderPDFPageWebP(ctx context.Context, p string, page int, enc PageEncoding) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "opds-page-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	prefix := filepath.Join(dir, "page")
+	if err := runPDFToPPM(ctx, p, page, enc.MaxLongSide, prefix, "-png"); err != nil {
+		return nil, err
+	}
+	return cwebpFile(ctx, prefix+".png", enc.Quality)
 }
 
 func runPDFInfo(ctx context.Context, p string) (string, error) {
@@ -102,22 +126,31 @@ func splitAny(s, seps string) []string {
 	return out
 }
 
-func renderPDFPageScaled(ctx context.Context, p string, page, scaleTo int) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, pdfToolTimeout)
-	defer cancel()
+func renderPDFPageScaled(ctx context.Context, p string, page, scaleTo, quality int) ([]byte, error) {
 	dir, err := os.MkdirTemp("", "opds-page-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
 	prefix := filepath.Join(dir, "page")
+	if err := runPDFToPPM(ctx, p, page, scaleTo, prefix, "-jpeg", "-jpegopt", "quality="+strconv.Itoa(quality)); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(prefix + ".jpg")
+}
+
+func runPDFToPPM(ctx context.Context, p string, page, scaleTo int, prefix string, format ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, pdfToolTimeout)
+	defer cancel()
 	ps := strconv.Itoa(page)
-	cmd := exec.CommandContext(ctx, "pdftoppm", "-f", ps, "-l", ps, "-singlefile",
-		"-scale-to", strconv.Itoa(scaleTo), "-jpeg", "-jpegopt", "quality=85", "--", p, prefix)
+	args := []string{"-f", ps, "-l", ps, "-singlefile", "-scale-to", strconv.Itoa(scaleTo)}
+	args = append(args, format...)
+	args = append(args, "--", p, prefix)
+	cmd := exec.CommandContext(ctx, "pdftoppm", args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("pdftoppm: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("pdftoppm: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	return os.ReadFile(prefix + ".jpg")
+	return nil
 }

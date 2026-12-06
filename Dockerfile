@@ -13,7 +13,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 
 FROM debian:trixie-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends poppler-utils libjxl-tools libavif-bin ca-certificates \
+ && apt-get install -y --no-install-recommends poppler-utils libjxl-tools libavif-bin webp ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --home-dir /data shoka \
  && mkdir -p /data && chown shoka /data

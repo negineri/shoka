@@ -78,10 +78,15 @@ func run() error {
 		Workers:      cfg.ScanWorkers,
 		AllowedHosts: cfg.SMBAllowedHosts,
 		Logger:       logger,
+
+		PageCacheMaxBytes: int64(cfg.PageCacheMaxMB) << 20,
+		PrefetchPages:     cfg.PagePrefetch,
 	})
 	if err != nil {
 		return err
 	}
+	// DB を閉じる前に先読みジョブを止める (defer は逆順に実行される)。
+	defer lib.Close()
 
 	sessions := &auth.Sessions{Store: authStore, Secure: cfg.SecureCookies(), TTL: cfg.SessionTTL}
 	oidcHandler := &auth.OIDC{
