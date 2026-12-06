@@ -383,11 +383,14 @@ func TestOPDSPSEAndFormatsPropagation(t *testing.T) {
 		t.Errorf("missing pse:count=2 in %s", allXML)
 	}
 
-	// 3. ページ 0 (PNG) は常に無変換。
+	// 3. ページ 0 (PNG) は常に無変換。元のファイル名・拡張子が Content-Disposition に載る。
 	res0 := fx.get(t, "alice", "/opds/books/"+mangaID+"/pages/0")
 	body0, _ := io.ReadAll(res0.Body)
 	if res0.StatusCode != 200 || res0.Header.Get("Content-Type") != "image/png" || !bytes.Equal(body0, p0PNG) {
 		t.Fatalf("page 0: status=%d ct=%q len=%d", res0.StatusCode, res0.Header.Get("Content-Type"), len(body0))
+	}
+	if cd := res0.Header.Get("Content-Disposition"); cd != `inline; filename="i1.png"; filename*=UTF-8''i1.png` {
+		t.Errorf("page 0 Content-Disposition = %q", cd)
 	}
 
 	// 4. ページ 1 (JXL) は pseFormats=jxl で無変換、無指定・未知値では JPEG に変換。
@@ -396,12 +399,18 @@ func TestOPDSPSEAndFormatsPropagation(t *testing.T) {
 	if res1Raw.StatusCode != 200 || res1Raw.Header.Get("Content-Type") != "image/jxl" || !bytes.Equal(body1Raw, testJXL) {
 		t.Fatalf("page 1 raw jxl: status=%d ct=%q len=%d", res1Raw.StatusCode, res1Raw.Header.Get("Content-Type"), len(body1Raw))
 	}
+	if cd := res1Raw.Header.Get("Content-Disposition"); cd != `inline; filename="i2.jxl"; filename*=UTF-8''i2.jxl` {
+		t.Errorf("page 1 raw jxl Content-Disposition = %q", cd)
+	}
 	if _, err := exec.LookPath("djxl"); err == nil {
 		for _, q := range []string{"", "?pseFormats=unknown"} {
 			res1 := fx.get(t, "alice", "/opds/books/"+mangaID+"/pages/1"+q)
 			body1, _ := io.ReadAll(res1.Body)
 			if res1.StatusCode != 200 || res1.Header.Get("Content-Type") != "image/jpeg" {
 				t.Fatalf("page 1 converted (%q): status=%d ct=%q", q, res1.StatusCode, res1.Header.Get("Content-Type"))
+			}
+			if cd := res1.Header.Get("Content-Disposition"); cd != `inline; filename="i2.jpg"; filename*=UTF-8''i2.jpg` {
+				t.Errorf("page 1 converted (%q) Content-Disposition = %q", q, cd)
 			}
 			if _, err := jpeg.Decode(bytes.NewReader(body1)); err != nil {
 				t.Errorf("page 1 converted (%q) not valid jpeg: %v", q, err)

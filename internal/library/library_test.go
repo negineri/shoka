@@ -293,8 +293,8 @@ func TestGetPageAndPDFCache(t *testing.T) {
 		t.Fatalf("comic = %+v", comic)
 	}
 	pg, err := e.svc.GetPage(ctx, 1, comic, 0, nil)
-	if err != nil || pg.ContentType != "image/png" || !bytes.Equal(pg.Data, pngBuf.Bytes()) {
-		t.Fatalf("GetPage(epub, 0) ct=%q err=%v", pg.ContentType, err)
+	if err != nil || pg.ContentType != "image/png" || pg.Filename != "i1.png" || !bytes.Equal(pg.Data, pngBuf.Bytes()) {
+		t.Fatalf("GetPage(epub, 0) ct=%q name=%q err=%v", pg.ContentType, pg.Filename, err)
 	}
 	if _, err := e.svc.GetPage(ctx, 1, comic, 1, nil); !errors.Is(err, ErrNotFound) {
 		t.Errorf("out of range: %v", err)
@@ -338,6 +338,10 @@ func TestGetPageAndPDFCache(t *testing.T) {
 				if res.ContentType != "image/jpeg" {
 					t.Errorf("pdf page ct = %q", res.ContentType)
 				}
+				wantName := fmt.Sprintf("page-%d.jpg", page+1)
+				if res.Filename != wantName {
+					t.Errorf("pdf page filename = %q, want %q", res.Filename, wantName)
+				}
 				if _, err := jpeg.Decode(bytes.NewReader(res.Data)); err != nil {
 					t.Errorf("pdf page not valid jpeg: %v", err)
 				}
@@ -346,6 +350,31 @@ func TestGetPageAndPDFCache(t *testing.T) {
 		wg.Wait()
 		if got := opens.Load(); got != 1 {
 			t.Errorf("pdf SMB opens = %d, want 1 (cached)", got)
+		}
+	}
+}
+
+func TestPageFilename(t *testing.T) {
+	tests := []struct {
+		entryPath   string
+		contentType string
+		pageNum     int
+		want        string
+	}{
+		{"OEBPS/images/p001.png", "image/png", 0, "p001.png"},
+		{"OEBPS/images/cover.jpeg", "image/jpeg", 0, "cover.jpeg"},
+		{"OEBPS/images/002.JPG", "image/jpeg", 1, "002.JPG"},
+		{"OEBPS/images/i2.jxl", "image/jxl", 1, "i2.jxl"},
+		{"OEBPS/images/i2.jxl", "image/jpeg", 1, "i2.jpg"},
+		{"OEBPS/images/page1", "image/webp", 0, "page1.webp"},
+		{"OEBPS/images/wrong.png", "image/jpeg", 2, "wrong.jpg"},
+		{"OEBPS/images/表紙 01.png", "image/png", 0, "表紙 01.png"},
+		{"", "image/jpeg", 0, "page-1.jpg"},
+		{".png", "image/png", 3, "page-4.png"},
+	}
+	for _, tc := range tests {
+		if got := pageFilename(tc.entryPath, tc.contentType, tc.pageNum); got != tc.want {
+			t.Errorf("pageFilename(%q, %q, %d) = %q, want %q", tc.entryPath, tc.contentType, tc.pageNum, got, tc.want)
 		}
 	}
 }

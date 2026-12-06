@@ -396,8 +396,11 @@ func (h *Handler) pageImage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", pg.ContentType)
+	if pg.Filename != "" {
+		w.Header().Set("Content-Disposition", formatContentDisposition("inline", pg.Filename))
+	}
 	w.Header().Set("Cache-Control", "private, max-age=86400")
-	http.ServeContent(w, r, "", b.MTime, bytes.NewReader(pg.Data))
+	http.ServeContent(w, r, pg.Filename, b.MTime, bytes.NewReader(pg.Data))
 }
 
 func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
@@ -454,8 +457,12 @@ func (h *Handler) cover(thumb bool) http.HandlerFunc {
 	}
 }
 
-// ContentDisposition は日本語ファイル名に対応した Content-Disposition を作る (RFC 6266 / 5987)。
+// ContentDisposition は日本語ファイル名に対応した attachment 用 Content-Disposition を作る (RFC 6266 / 5987)。
 func ContentDisposition(name string) string {
+	return formatContentDisposition("attachment", name)
+}
+
+func formatContentDisposition(disposition, name string) string {
 	ascii := strings.Map(func(r rune) rune {
 		if r < 0x20 || r > 0x7e || r == '"' || r == '\\' {
 			return '_'
@@ -470,5 +477,5 @@ func ContentDisposition(name string) string {
 			fmt.Fprintf(&enc, "%%%02X", c)
 		}
 	}
-	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, ascii, enc.String())
+	return fmt.Sprintf(`%s; filename="%s"; filename*=UTF-8''%s`, disposition, ascii, enc.String())
 }
