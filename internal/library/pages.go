@@ -18,6 +18,9 @@ import (
 
 const defaultPDFCacheMaxBytes = 512 << 20 // 512 MiB
 
+// pageGenerateTimeout はリクエスト起点で圧縮ページを生成するときの上限時間。
+const pageGenerateTimeout = 2 * time.Minute
+
 // PageData は 1 ページ分の配信画像データ・Content-Type・ファイル名。
 type PageData struct {
 	Data        []byte
@@ -41,7 +44,11 @@ func (s *Service) GetPage(ctx context.Context, userID int64, b *Book, pageNum in
 		return nil, ErrNotFound
 	}
 	if opts.Encoding.Enabled() {
-		src := s.newPageSource(ctx, userID, b)
+		// 生成はクライアントの切断で中断しない (同じページを待つ他の要求や先読みを巻き込まず、結果はキャッシュに残す)。
+		// 待機は呼び出し元の ctx に従う。
+		genCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pageGenerateTimeout)
+		defer cancel()
+		src := s.newPageSource(genCtx, userID, b)
 		defer src.close()
 		return s.getCompressedPage(ctx, src, pageNum, opts.Encoding)
 	}
@@ -145,6 +152,7 @@ func (ps *pageSource) close() {
 }
 
 // getCompressedPage は圧縮済みページをキャッシュから返す。未キャッシュなら生成して保存する。
+// ctx は DB 参照と生成待ちに、src.ctx は生成処理そのものに使う。
 func (s *Service) getCompressedPage(ctx context.Context, src *pageSource, pageNum int, enc meta.PageEncoding) (*PageData, error) {
 	b := src.b
 	var entry meta.Page
@@ -163,7 +171,7 @@ func (s *Service) getCompressedPage(ctx context.Context, src *pageSource, pageNu
 		return nil, err
 	}
 	page, err := s.pageCache.Get(ctx, key, func() (*cachedPage, error) {
-		return renderCompressedPage(ctx, src, entry, pageNum, enc)
+		return renderCompressedPage(src.ctx, src, entry, pageNum, enc)
 	})
 	if err != nil {
 		return nil, err

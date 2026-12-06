@@ -88,6 +88,7 @@ func newEnvWithDial(t *testing.T, dial smbfs.Dialer) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(svc.Close)
 	e.svc = svc
 	return e
 }
@@ -769,6 +770,7 @@ func TestCompressedPageCacheAndPrefetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(svc.Close)
 	e.svc = svc
 
 	dir := t.TempDir()
@@ -867,5 +869,46 @@ func TestPrefetchWindow(t *testing.T) {
 	}
 	if got := fmt.Sprint(prefetchWindow(0, 2, 2, 1)); got != "[]" {
 		t.Errorf("window = %s", got)
+	}
+}
+
+func TestPrefetchStopsAfterClose(t *testing.T) {
+	e := newEnv(t)
+	box, _ := crypto.New(bytes.Repeat([]byte{1}, 32))
+	svc, err := NewService(Options{Store: NewStore(e.db), Box: box, DataDir: t.TempDir(), PageCacheMaxBytes: 1 << 20, PrefetchPages: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Close()
+	b := &Book{ID: "11111111-1111-1111-1111-111111111111", MIME: meta.MIMEEPUB, PageCount: 10}
+	svc.PrefetchAround(1, b, 0, PageOptions{Encoding: meta.PageEncoding{MaxLongSide: 10, Quality: 10}})
+	svc.prefetch.mu.Lock()
+	n := len(svc.prefetch.jobs)
+	svc.prefetch.mu.Unlock()
+	if n != 0 {
+		t.Errorf("prefetch started after Close: %d jobs", n)
+	}
+}
+
+func TestPrefetchFailingJobEnds(t *testing.T) {
+	// 書籍ファイルが無い (SMB 読み取りが失敗し続ける) 場合、ジョブは打ち切られて終了する。
+	e := newEnv(t)
+	box, _ := crypto.New(bytes.Repeat([]byte{1}, 32))
+	svc, err := NewService(Options{Store: NewStore(e.db), Box: box, DataDir: t.TempDir(), PageCacheMaxBytes: 1 << 20, PrefetchPages: 10,
+		Dial: func(ctx context.Context, c smbfs.Config) (smbfs.FS, error) {
+			return nil, errors.New("connection reset")
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.Close)
+	b := &Book{ID: "11111111-1111-1111-1111-111111111111", MIME: meta.MIMEPDF, PageCount: 20}
+	svc.PrefetchAround(1, b, 0, PageOptions{Encoding: meta.PageEncoding{MaxLongSide: 10, Quality: 10}})
+	done := make(chan struct{})
+	go func() { svc.prefetch.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("failing prefetch job did not end")
 	}
 }

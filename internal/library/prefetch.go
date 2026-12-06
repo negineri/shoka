@@ -16,6 +16,8 @@ const (
 	prefetchWorkers = 2
 	// prefetchTimeout は先読みジョブ 1 件あたりの上限時間。
 	prefetchTimeout = 5 * time.Minute
+	// prefetchMaxFailures は先読みジョブを打ち切る連続失敗回数。
+	prefetchMaxFailures = 3
 )
 
 // prefetcher は圧縮配信中の書籍について、閲覧位置の周辺ページを事前に圧縮してキャッシュする。
@@ -60,7 +62,7 @@ func prefetchWindow(center, ahead, behind, pageCount int) []int {
 func (s *Service) PrefetchAround(userID int64, b *Book, pageNum int, opts PageOptions) {
 	p := s.prefetch
 	enc := opts.Encoding
-	if p == nil || p.ahead <= 0 || !enc.Enabled() || !s.pageCache.enabled() || b.PageCount <= 1 {
+	if p == nil || p.ahead <= 0 || !enc.Enabled() || !s.pageCache.enabled() || b.PageCount <= 1 || s.bgCtx.Err() != nil {
 		return
 	}
 	key := fmt.Sprintf("%d/%s/%s-%d-%d", userID, b.ID, enc.ContentType(), enc.MaxLongSide, enc.Quality)
@@ -85,12 +87,15 @@ func (s *Service) runPrefetch(key string, job *prefetchJob, userID int64, b *Boo
 	p := s.prefetch
 	defer p.wg.Done()
 	defer func() {
+		// 終了処理中に同じキーで新しいジョブが登録されている場合があるので、自分のジョブだけを消す。
 		p.mu.Lock()
-		delete(p.jobs, key)
+		if p.jobs[key] == job {
+			delete(p.jobs, key)
+		}
 		p.mu.Unlock()
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), prefetchTimeout)
+	ctx, cancel := context.WithTimeout(s.bgCtx, prefetchTimeout)
 	defer cancel()
 	select {
 	case p.sem <- struct{}{}:
@@ -102,6 +107,7 @@ func (s *Service) runPrefetch(key string, job *prefetchJob, userID int64, b *Boo
 	src := s.newPageSource(ctx, userID, b)
 	defer src.close()
 
+	failures := 0
 	for {
 		p.mu.Lock()
 		center := job.center
@@ -128,7 +134,16 @@ func (s *Service) runPrefetch(key string, job *prefetchJob, userID int64, b *Boo
 					return
 				}
 				s.log.Debug("prefetch page", "book", b.ID, "page", n, "err", err)
+				// SMB 接続が切れている可能性があるので、次のページでは接続し直す。
+				// 失敗が続く場合はジョブを終え、次のページ要求での再起動に任せる。
+				src.close()
+				if failures++; failures >= prefetchMaxFailures {
+					s.log.Warn("prefetch aborted", "book", b.ID, "err", err)
+					return
+				}
+				continue
 			}
+			failures = 0
 		}
 		if !moved {
 			// 窓を処理し終えた後に位置が変わっていなければ終了する。

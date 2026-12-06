@@ -23,12 +23,15 @@ import (
 // Service は書庫の操作 (スキャン、書籍ファイルの取得、表紙) をまとめる。
 type Service struct {
 	*Store
-	box          *crypto.Box
-	dial         smbfs.Dialer
-	covers       *Covers
-	pdfCache     *pdfCache
-	pageCache    *pageCache
-	prefetch     *prefetcher
+	box       *crypto.Box
+	dial      smbfs.Dialer
+	covers    *Covers
+	pdfCache  *pdfCache
+	pageCache *pageCache
+	prefetch  *prefetcher
+	// bgCtx はバックグラウンド処理 (先読み) 用。Close でキャンセルする。
+	bgCtx        context.Context
+	bgCancel     context.CancelFunc
 	tmpDir       string
 	allowedHosts []string
 	log          *slog.Logger
@@ -76,7 +79,10 @@ func NewService(o Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &Service{
+		bgCtx:        bgCtx,
+		bgCancel:     bgCancel,
 		Store:        o.Store,
 		box:          o.Box,
 		dial:         o.Dial,
@@ -90,6 +96,12 @@ func NewService(o Options) (*Service, error) {
 		sem:          make(chan struct{}, o.Workers),
 		running:      map[int64]bool{},
 	}, nil
+}
+
+// Close は先読みなどのバックグラウンド処理を止め、終了を待つ。DB を閉じる前に呼ぶ。
+func (s *Service) Close() {
+	s.bgCancel()
+	s.prefetch.wg.Wait()
 }
 
 // Covers returns the cover store.
