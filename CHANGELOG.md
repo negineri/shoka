@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.0](https://github.com/negineri/shoka/compare/v0.4.0...v0.5.0) (2026-12-06)
+
+
+### Features
+
+* **opds:** preserve page filename and extension in Content-Disposition ([36ac958](https://github.com/negineri/shoka/commit/36ac958c367f7a95d837df25e951b48b06fc3495))
+* **opds:** preserve page filename and extension in Content-Disposition ([b1a3a7e](https://github.com/negineri/shoka/commit/b1a3a7e617423e0395b0417e903be06cf7ed7dca))
+
+
+### Bug Fixes
+
+* **meta:** avoid integer overflow conversions in PNG chunk parser ([e6aeea0](https://github.com/negineri/shoka/commit/e6aeea08f20eaa8527aadc026e390003fee729ff))
+* **meta:** ignore invalid CRCs in PNG ancillary chunks ([febc827](https://github.com/negineri/shoka/commit/febc82739d2c5fa158190eb82f5c82b7b183e1e6))
+* **meta:** ignore invalid CRCs in PNG ancillary chunks ([c6a6e94](https://github.com/negineri/shoka/commit/c6a6e944549d37afc0d913c9548e0c4459e7eb87))
+
 ## [0.4.0](https://github.com/negineri/shoka/compare/v0.3.0...v0.4.0) (2026-12-06)
 
 
