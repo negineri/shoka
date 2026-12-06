@@ -12,6 +12,7 @@ import (
 	_ "image/gif" // register decoder
 	"image/jpeg"
 	_ "image/png" // register decoder
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -118,14 +119,19 @@ func stripBadPNGAncillaryChunks(src []byte) ([]byte, bool) {
 	stripped := false
 	pos := len(pngSig)
 	for pos+12 <= len(src) {
-		length := uint64(binary.BigEndian.Uint32(src[pos : pos+4]))
-		if length > uint64(len(src)-pos-12) {
+		rawLen := binary.BigEndian.Uint32(src[pos : pos+4])
+		if rawLen > math.MaxInt32 {
 			return nil, false
 		}
-		chunkEnd := pos + 12 + int(length)
+		length := int(rawLen)
+		if length > len(src)-pos-12 {
+			return nil, false
+		}
+		dataEnd := pos + 8 + length
+		chunkEnd := dataEnd + 4
 		ctype := src[pos+4 : pos+8]
-		cdata := src[pos+8 : pos+8+int(length)]
-		stored := binary.BigEndian.Uint32(src[pos+8+int(length) : chunkEnd])
+		cdata := src[pos+8 : dataEnd]
+		stored := binary.BigEndian.Uint32(src[dataEnd:chunkEnd])
 
 		isAncillary := (ctype[0] & 0x20) != 0
 		if isAncillary && pngChunkCRC(ctype, cdata) != stored {
