@@ -6,11 +6,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	_ "image/gif" // register decoder
 	"image/jpeg"
 	_ "image/png" // register decoder
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,14 +57,7 @@ func Images(ctx context.Context, src []byte) (cover, thumb []byte, err error) {
 			return nil, nil, err
 		}
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(src))
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := checkDimensions(cfg.Width, cfg.Height); err != nil {
-		return nil, nil, err
-	}
-	img, _, err := image.Decode(bytes.NewReader(src))
+	img, err := decodeRasterImage(src)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -73,6 +68,93 @@ func Images(ctx context.Context, src []byte) (cover, thumb []byte, err error) {
 		return nil, nil, err
 	}
 	return cover, thumb, nil
+}
+
+var pngSig = []byte("\x89PNG\r\n\x1a\n")
+
+func isPNG(src []byte) bool {
+	return bytes.HasPrefix(src, pngSig)
+}
+
+// decodeRasterImage は寸法上限を検証しつつラスター画像をデコードする。
+// Go の image/png は補助チャンク (tEXt / iTXt 等) の CRC 不一致でも失敗するため、
+// PNG で失敗した場合は CRC 不正な補助チャンクのみを除外して再試行する。
+func decodeRasterImage(src []byte) (image.Image, error) {
+	img, err := decodeCheckedImage(src)
+	if err == nil || !isPNG(src) {
+		return img, err
+	}
+	cleaned, ok := stripBadPNGAncillaryChunks(src)
+	if !ok {
+		return nil, err
+	}
+	return decodeCheckedImage(cleaned)
+}
+
+func decodeCheckedImage(src []byte) (image.Image, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(src))
+	if err != nil {
+		return nil, err
+	}
+	if err := checkDimensions(cfg.Width, cfg.Height); err != nil {
+		return nil, err
+	}
+	img, _, err := image.Decode(bytes.NewReader(src))
+	if err != nil {
+		return nil, err
+	}
+	return img, nil
+}
+
+// stripBadPNGAncillaryChunks は PNG バイト列から CRC が不正な補助チャンクを除外する。
+// 1 つも除外しなかった場合や構造が壊れている場合は ok=false を返す。
+func stripBadPNGAncillaryChunks(src []byte) ([]byte, bool) {
+	if !isPNG(src) {
+		return nil, false
+	}
+	var out bytes.Buffer
+	out.Grow(len(src))
+	out.Write(src[:len(pngSig)])
+
+	stripped := false
+	pos := len(pngSig)
+	for pos+12 <= len(src) {
+		rawLen := binary.BigEndian.Uint32(src[pos : pos+4])
+		if rawLen > math.MaxInt32 {
+			return nil, false
+		}
+		length := int(rawLen)
+		if length > len(src)-pos-12 {
+			return nil, false
+		}
+		dataEnd := pos + 8 + length
+		chunkEnd := dataEnd + 4
+		ctype := src[pos+4 : pos+8]
+		cdata := src[pos+8 : dataEnd]
+		stored := binary.BigEndian.Uint32(src[dataEnd:chunkEnd])
+
+		isAncillary := (ctype[0] & 0x20) != 0
+		if isAncillary && pngChunkCRC(ctype, cdata) != stored {
+			stripped = true
+		} else {
+			out.Write(src[pos:chunkEnd])
+		}
+		pos = chunkEnd
+		if string(ctype) == "IEND" {
+			break
+		}
+	}
+	if !stripped {
+		return nil, false
+	}
+	return out.Bytes(), true
+}
+
+func pngChunkCRC(ctype, cdata []byte) uint32 {
+	h := crc32.NewIEEE()
+	h.Write(ctype)
+	h.Write(cdata)
+	return h.Sum32()
 }
 
 func checkDimensions(w, h int) error {

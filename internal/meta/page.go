@@ -62,14 +62,7 @@ func ConvertPageToJPEG(ctx context.Context, data []byte, mediaType string) ([]by
 			return nil, err
 		}
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("decode %s config: %w", mime, err)
-	}
-	if err := checkDimensions(cfg.Width, cfg.Height); err != nil {
-		return nil, err
-	}
-	img, _, err := image.Decode(bytes.NewReader(data))
+	img, err := decodeRasterImage(data)
 	if err != nil {
 		return nil, fmt.Errorf("decode %s: %w", mime, err)
 	}
