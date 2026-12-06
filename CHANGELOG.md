@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.0](https://github.com/negineri/shoka/compare/v0.5.0...v0.6.0) (2026-12-06)
+
+
+### Features
+
+* **opds:** raise EPUB entry size limit and serve error page when exceeded ([a3640bb](https://github.com/negineri/shoka/commit/a3640bb36feb62126f634e49f4779ce605c83d74))
+* **opds:** raise EPUB entry size limit and serve error page when exceeded ([2844bba](https://github.com/negineri/shoka/commit/2844bba0ed765595a3588f02d7dc60c773b82ade))
+* **opds:** set pse:stream link type from delivered page image format ([088c633](https://github.com/negineri/shoka/commit/088c633fb86692198a5667a01255072d75a8d852))
+* **opds:** set pse:stream link type from delivered page image format ([96b5787](https://github.com/negineri/shoka/commit/96b5787fb165a2a4fa5a98c5f8113c450391189d))
+
 ## [0.5.0](https://github.com/negineri/shoka/compare/v0.4.0...v0.5.0) (2026-12-06)
 
 
