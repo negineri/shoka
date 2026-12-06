@@ -17,6 +17,7 @@ import (
 
 	"github.com/negineri/shoka/internal/auth"
 	"github.com/negineri/shoka/internal/library"
+	"github.com/negineri/shoka/internal/meta"
 )
 
 // PageSize は 1 ページの件数。
@@ -386,6 +387,23 @@ func (h *Handler) pageImage(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		var tooLarge *meta.EntryTooLargeError
+		if errors.As(err, &tooLarge) {
+			h.Logger.Warn("page entry too large", "book", b.ID, "page", pageNum, "size", tooLarge.Size, "limit", tooLarge.Limit)
+			img, rerr := meta.RenderErrorPage(
+				"FILE TOO LARGE",
+				fmt.Sprintf("Page %d cannot be displayed.", pageNum+1),
+				fmt.Sprintf("Size: %s", formatByteSize(tooLarge.Size)),
+				fmt.Sprintf("Limit: %s", formatByteSize(tooLarge.Limit)),
+			)
+			if rerr == nil {
+				w.Header().Set("Content-Type", "image/jpeg")
+				w.Header().Set("Cache-Control", "no-store")
+				http.ServeContent(w, r, "", b.MTime, bytes.NewReader(img))
+				return
+			}
+			h.Logger.Warn("render error page", "err", rerr)
+		}
 		h.Logger.Warn("get page", "book", b.ID, "page", pageNum, "err", err)
 		http.Error(w, "failed to load page", http.StatusBadGateway)
 		return
@@ -401,6 +419,21 @@ func (h *Handler) pageImage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	http.ServeContent(w, r, pg.Filename, b.MTime, bytes.NewReader(pg.Data))
+}
+
+func formatByteSize(n uint64) string {
+	const mib = 1 << 20
+	if n >= mib {
+		if n%mib == 0 {
+			return fmt.Sprintf("%d MiB", n/mib)
+		}
+		return fmt.Sprintf("%.1f MiB", float64(n)/mib)
+	}
+	const kib = 1 << 10
+	if n >= kib {
+		return fmt.Sprintf("%.1f KiB", float64(n)/kib)
+	}
+	return fmt.Sprintf("%d B", n)
 }
 
 func (h *Handler) download(w http.ResponseWriter, r *http.Request) {

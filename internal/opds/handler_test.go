@@ -23,6 +23,7 @@ import (
 	"github.com/negineri/shoka/internal/crypto"
 	"github.com/negineri/shoka/internal/db"
 	"github.com/negineri/shoka/internal/library"
+	"github.com/negineri/shoka/internal/meta"
 	"github.com/negineri/shoka/internal/smbfs"
 )
 
@@ -432,6 +433,22 @@ func TestOPDSPSEAndFormatsPropagation(t *testing.T) {
 	}
 	if res := fx.get(t, "bob", "/opds/books/"+mangaID+"/pages/0"); res.StatusCode != 404 {
 		t.Errorf("bob accessing alice's page: %d", res.StatusCode)
+	}
+
+	// 7. ページ画像がサイズ上限を超えている場合はエラー表示用の JPEG ページを返す。
+	origLimit := meta.MaxEPUBEntrySize
+	meta.MaxEPUBEntrySize = int64(len(p0PNG) - 1)
+	t.Cleanup(func() { meta.MaxEPUBEntrySize = origLimit })
+	resLarge := fx.get(t, "alice", "/opds/books/"+mangaID+"/pages/0")
+	bodyLarge, _ := io.ReadAll(resLarge.Body)
+	if resLarge.StatusCode != 200 || resLarge.Header.Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("too large page: status=%d ct=%q", resLarge.StatusCode, resLarge.Header.Get("Content-Type"))
+	}
+	if cc := resLarge.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("too large page Cache-Control = %q, want no-store", cc)
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(bodyLarge)); err != nil {
+		t.Errorf("too large error page not valid jpeg: %v", err)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -641,5 +642,36 @@ func TestImagesPNGBadAncillaryCRC(t *testing.T) {
 	// 途中で切れた PNG でもパニックせずエラーになること。
 	if _, _, err := Images(ctx, withBadAncillary[:40]); err == nil {
 		t.Error("expected error on truncated PNG")
+	}
+}
+
+func TestEPUBEntryTooLargeAndRenderErrorPage(t *testing.T) {
+	orig := MaxEPUBEntrySize
+	MaxEPUBEntrySize = 1024
+	t.Cleanup(func() { MaxEPUBEntrySize = orig })
+
+	bigImg := bytes.Repeat([]byte("A"), 2048)
+	r := buildEPUB(t, map[string][]byte{
+		"OEBPS/images/big.jpg": bigImg,
+	})
+	_, err := ExtractEPUBPage(r, r.Size(), "OEBPS/images/big.jpg")
+	if !errors.Is(err, ErrEntryTooLarge) {
+		t.Fatalf("ExtractEPUBPage err = %v, want ErrEntryTooLarge", err)
+	}
+	var tooLarge *EntryTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.Size != 2048 || tooLarge.Limit != 1024 {
+		t.Fatalf("EntryTooLargeError = %+v, want Size=2048 Limit=1024", tooLarge)
+	}
+
+	jpg, err := RenderErrorPage("FILE TOO LARGE", "Page 1 cannot be displayed.", "Size: 135.0 MiB", "Limit: 128 MiB")
+	if err != nil {
+		t.Fatalf("RenderErrorPage: %v", err)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(jpg))
+	if err != nil {
+		t.Fatalf("RenderErrorPage invalid JPEG: %v", err)
+	}
+	if img.Bounds().Dx() <= 0 || img.Bounds().Dy() <= 0 {
+		t.Fatalf("unexpected bounds: %v", img.Bounds())
 	}
 }
