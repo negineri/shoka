@@ -227,16 +227,16 @@ func (st *Store) UpsertBook(ctx context.Context, b *BookRecord) error {
 	m := b.Meta
 	if _, err := tx.ExecContext(ctx, `INSERT INTO books
 		(id, user_id, source_id, rel_path, mime, size, mtime, title, sort_title, language, publisher, published,
-		 description, series_id, series_index, has_cover, page_count, added_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 description, series_id, series_index, has_cover, page_count, contributors, added_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET mime = excluded.mime, size = excluded.size, mtime = excluded.mtime,
 		 title = excluded.title, sort_title = excluded.sort_title, language = excluded.language,
 		 publisher = excluded.publisher, published = excluded.published, description = excluded.description,
 		 series_id = excluded.series_id, series_index = excluded.series_index, has_cover = excluded.has_cover,
-		 page_count = excluded.page_count, updated_at = excluded.updated_at
+		 page_count = excluded.page_count, contributors = excluded.contributors, updated_at = excluded.updated_at
 		 WHERE books.user_id = excluded.user_id`,
 		b.ID, b.UserID, b.SourceID, b.RelPath, b.MIME, b.Size, b.MTime, m.Title, meta.SortKey(m.Title), m.Language,
-		m.Publisher, m.Published, m.Description, seriesID, seriesIndex, b.HasCover, b.PageCount, now, now); err != nil {
+		m.Publisher, m.Published, m.Description, seriesID, seriesIndex, b.HasCover, b.PageCount, contributorsText(m.Contributors), now, now); err != nil {
 		return fmt.Errorf("book: %w", err)
 	}
 
@@ -449,11 +449,17 @@ func (st *Store) ListBooks(ctx context.Context, userID int64, f BookFilter, orde
 		where = append(where, "b.id IN (SELECT book_id FROM book_tags WHERE tag_id = ?)")
 		args = append(args, f.TagID)
 	}
+	// 各語はタイトル・シリーズ・著者名 (読み含む)・著者以外の作成者・タグ・出版社のいずれかに含まれればよい。
+	// 「村上 春樹」と「村上春樹」のような表記揺れを吸収するため、保存値の空白を除いて照合する
+	// (保存時に空白は半角 1 文字へ正規化済み、検索語は strings.Fields で空白を含まない)。
 	for _, term := range strings.Fields(f.Query) {
 		like := "%" + escapeLike(term) + "%"
-		where = append(where, `(b.title LIKE ? ESCAPE '\' OR s.name LIKE ? ESCAPE '\' OR b.id IN (
-			SELECT ba.book_id FROM book_authors ba JOIN authors a ON a.id = ba.author_id WHERE a.user_id = ? AND a.name LIKE ? ESCAPE '\'))`)
-		args = append(args, like, like, userID, like)
+		where = append(where, `(`+likeNoSpace("b.title")+` OR `+likeNoSpace("s.name")+` OR `+likeNoSpace("b.publisher")+` OR `+likeNoSpace("b.contributors")+` OR b.id IN (
+			SELECT ba.book_id FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+			WHERE a.user_id = ? AND (`+likeNoSpace("a.name")+` OR `+likeNoSpace("a.sort_name")+`)) OR b.id IN (
+			SELECT bt.book_id FROM book_tags bt JOIN tags t ON t.id = bt.tag_id
+			WHERE t.user_id = ? AND `+likeNoSpace("t.name")+`))`)
+		args = append(args, like, like, like, like, userID, like, like, userID, like)
 	}
 	from := ` FROM books b LEFT JOIN series s ON s.id = b.series_id WHERE ` + strings.Join(where, " AND ")
 
@@ -671,6 +677,24 @@ func (st *Store) FacetName(ctx context.Context, userID int64, kind FacetKind, id
 		return "", ErrNotFound
 	}
 	return name, err
+}
+
+// contributorsText は検索用に作成者の名前と読みを改行区切りで連結する。
+// 改行は空白除去の対象外なので、別の名前をまたいで一致することはない。
+func contributorsText(cs []meta.Author) string {
+	var parts []string
+	for _, c := range cs {
+		parts = append(parts, c.Name)
+		if c.SortName != "" && c.SortName != c.Name {
+			parts = append(parts, c.SortName)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// likeNoSpace は列の空白を除いて LIKE で照合する SQL 断片を返す。col は固定の列名のみ渡すこと。
+func likeNoSpace(col string) string {
+	return `REPLACE(` + col + `, ' ', '') LIKE ? ESCAPE '\'`
 }
 
 func escapeLike(s string) string {

@@ -284,18 +284,21 @@ func (p *opfPackage) metadata() Metadata {
 		if r := ref[c.ID]["role"]; r != "" {
 			role = r
 		}
-		if role != "" && role != "aut" {
-			continue
-		}
 		sortName := c.FileAs
 		if s := ref[c.ID]["file-as"]; s != "" {
 			sortName = s
 		}
-		m.Authors = append(m.Authors, Author{Name: c.Value, SortName: sortName})
+		a := Author{Name: c.Value, SortName: sortName}
+		if role != "" && role != "aut" {
+			m.Contributors = append(m.Contributors, a)
+			continue
+		}
+		m.Authors = append(m.Authors, a)
 	}
 	// role 指定が aut 以外しかない場合は先頭の creator を著者として扱う。
-	if len(m.Authors) == 0 && len(md.Creators) > 0 {
-		m.Authors = append(m.Authors, Author{Name: md.Creators[0].Value, SortName: md.Creators[0].FileAs})
+	if len(m.Authors) == 0 && len(m.Contributors) > 0 {
+		m.Authors = append(m.Authors, m.Contributors[0])
+		m.Contributors = m.Contributors[1:]
 	}
 
 	for _, s := range md.Subjects {
