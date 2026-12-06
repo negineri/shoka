@@ -13,7 +13,25 @@ import (
 	"strings"
 )
 
-const maxEntrySize = 32 << 20 // 表紙や OPF として読み込むエントリの上限
+// MaxEPUBEntrySize は EPUB 内の 1 エントリ (表紙・ページ画像・OPF 等) として読み込む上限。
+var MaxEPUBEntrySize int64 = 128 << 20 // 128 MiB
+
+// ErrEntryTooLarge は EPUB 内のエントリが読み込み上限を超えたことを示す。
+var ErrEntryTooLarge = errors.New("entry too large")
+
+// EntryTooLargeError はサイズ上限を超えた EPUB エントリの詳細。
+type EntryTooLargeError struct {
+	Name  string
+	Size  uint64
+	Limit uint64
+}
+
+func (e *EntryTooLargeError) Error() string {
+	return fmt.Sprintf("entry %s too large (%d bytes, limit %d bytes)", e.Name, e.Size, e.Limit)
+}
+
+// Unwrap は ErrEntryTooLarge を返す。
+func (e *EntryTooLargeError) Unwrap() error { return ErrEntryTooLarge }
 
 type epubArchive struct {
 	opfPath string
@@ -161,15 +179,27 @@ func EPUBFallbackCovers(r io.ReaderAt, size int64, limit int) [][]byte {
 }
 
 func readEntry(f *zip.File) ([]byte, error) {
-	if f.UncompressedSize64 > maxEntrySize {
-		return nil, fmt.Errorf("entry %s too large", f.Name)
+	limit := MaxEPUBEntrySize
+	if limit <= 0 {
+		limit = 128 << 20
+	}
+	uLimit := uint64(limit)
+	if f.UncompressedSize64 > uLimit {
+		return nil, &EntryTooLargeError{Name: f.Name, Size: f.UncompressedSize64, Limit: uLimit}
 	}
 	rc, err := f.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer rc.Close()
-	return io.ReadAll(io.LimitReader(rc, maxEntrySize))
+	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, &EntryTooLargeError{Name: f.Name, Size: uLimit + 1, Limit: uLimit}
+	}
+	return data, nil
 }
 
 func resolveHref(base, href string) string {
