@@ -184,8 +184,18 @@ func (s *Service) DeleteSourceAndCovers(ctx context.Context, userID, id int64) e
 	return nil
 }
 
-// TriggerScan はソースのスキャンをバックグラウンドで開始する。実行中なら false。
+// TriggerScan はソースの差分スキャンをバックグラウンドで開始する。実行中なら false。
 func (s *Service) TriggerScan(src *Source) bool {
+	return s.triggerScan(src, false)
+}
+
+// TriggerForceScan は mtime / サイズによるスキップを行わない強制再スキャンをバックグラウンドで開始する。
+// 実行中なら false。
+func (s *Service) TriggerForceScan(src *Source) bool {
+	return s.triggerScan(src, true)
+}
+
+func (s *Service) triggerScan(src *Source, force bool) bool {
 	s.mu.Lock()
 	if s.running[src.ID] {
 		s.mu.Unlock()
@@ -201,7 +211,7 @@ func (s *Service) TriggerScan(src *Source) bool {
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Hour)
 		defer cancel()
-		s.scanAndRecord(ctx, src)
+		s.scanAndRecord(ctx, src, force)
 	}()
 	return true
 }
@@ -235,7 +245,7 @@ func (s *Service) Run(ctx context.Context, interval time.Duration) {
 			if busy {
 				continue
 			}
-			s.scanAndRecord(ctx, src)
+			s.scanAndRecord(ctx, src, false)
 			s.mu.Lock()
 			delete(s.running, src.ID)
 			s.mu.Unlock()
@@ -248,16 +258,16 @@ func (s *Service) Run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-func (s *Service) scanAndRecord(ctx context.Context, src *Source) {
+func (s *Service) scanAndRecord(ctx context.Context, src *Source, force bool) {
 	start := time.Now()
-	stats, err := s.safeScan(ctx, src)
+	stats, err := s.safeScan(ctx, src, force)
 	var status, msg string
 	if err != nil {
 		status, msg = "error", err.Error()
 		s.log.Warn("scan failed", "source", src.ID, "user", src.UserID, "err", err)
 	} else {
 		status = fmt.Sprintf("ok: %d added, %d updated, %d removed, %d failed", stats.Added, stats.Updated, stats.Removed, stats.Failed)
-		s.log.Info("scan finished", "source", src.ID, "user", src.UserID, "stats", status, "elapsed", time.Since(start))
+		s.log.Info("scan finished", "source", src.ID, "user", src.UserID, "force", force, "stats", status, "elapsed", time.Since(start))
 	}
 	if err := s.SetScanResult(context.WithoutCancel(ctx), src.ID, status, msg); err != nil {
 		s.log.Error("record scan result", "err", err)
@@ -266,13 +276,13 @@ func (s *Service) scanAndRecord(ctx context.Context, src *Source) {
 
 // safeScan は ScanSource の panic を回復する。SMB サーバーはユーザーが任意に登録できるため、
 // 不正な応答でサーバー全体が停止しないようにする。
-func (s *Service) safeScan(ctx context.Context, src *Source) (stats ScanStats, err error) {
+func (s *Service) safeScan(ctx context.Context, src *Source, force bool) (stats ScanStats, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("scan panicked: %v", r)
 		}
 	}()
-	return s.ScanSource(ctx, src)
+	return s.scanSource(ctx, src, force)
 }
 
 // ScanStats はスキャン結果の件数。
@@ -282,6 +292,15 @@ type ScanStats struct {
 
 // ScanSource はソースを差分スキャンし、書籍を登録・更新・削除する。
 func (s *Service) ScanSource(ctx context.Context, src *Source) (ScanStats, error) {
+	return s.scanSource(ctx, src, false)
+}
+
+// ForceScanSource は mtime やサイズを無視してソース配下の全書籍を再インデックスする。
+func (s *Service) ForceScanSource(ctx context.Context, src *Source) (ScanStats, error) {
+	return s.scanSource(ctx, src, true)
+}
+
+func (s *Service) scanSource(ctx context.Context, src *Source, force bool) (ScanStats, error) {
 	var stats ScanStats
 	fs, err := s.open(ctx, src)
 	if err != nil {
@@ -308,7 +327,7 @@ func (s *Service) ScanSource(ctx context.Context, src *Source) (ScanStats, error
 		}
 		seen[e.RelPath] = true
 		old, ok := existing[e.RelPath]
-		if ok && old.PageCountKnown && old.Size == e.Size && old.MTime == e.ModTime.Unix() {
+		if !force && ok && old.PageCountKnown && old.Size == e.Size && old.MTime == e.ModTime.Unix() {
 			return nil
 		}
 		j := job{entry: e, mime: mime, id: old.ID, isNew: !ok}

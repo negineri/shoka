@@ -675,3 +675,42 @@ func writeMetadataEPUB(t *testing.T, p, metadata string) {
 		t.Fatal(err)
 	}
 }
+
+func TestForceScanSource(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	dir := t.TempDir()
+	writeEPUB(t, filepath.Join(dir, "a.epub"), "Book A", "Author A", "", 0, true)
+	src := e.addSource(t, 1, dir)
+
+	stats, err := e.svc.ScanSource(ctx, src)
+	if err != nil || stats.Added != 1 {
+		t.Fatalf("initial scan: stats=%+v err=%v", stats, err)
+	}
+	books, _, err := e.svc.ListBooks(ctx, 1, BookFilter{}, OrderTitle, 10, 0)
+	if err != nil || len(books) != 1 {
+		t.Fatalf("list books: %v %d", err, len(books))
+	}
+	coverPath := e.svc.Covers().Path(1, books[0].ID, false)
+	if err := os.Remove(coverPath); err != nil {
+		t.Fatalf("remove cover: %v", err)
+	}
+
+	// 通常スキャンではサイズ・mtime が同じためスキップされ、表紙は再生成されない。
+	stats, err = e.svc.ScanSource(ctx, src)
+	if err != nil || stats.Updated != 0 {
+		t.Fatalf("normal rescan: stats=%+v err=%v", stats, err)
+	}
+	if _, err := os.Stat(coverPath); !os.IsNotExist(err) {
+		t.Fatalf("cover unexpectedly recreated on normal scan: %v", err)
+	}
+
+	// 強制再スキャンではサイズ・mtime が同じでも再インデックスされ、表紙が再生成される。
+	stats, err = e.svc.ForceScanSource(ctx, src)
+	if err != nil || stats.Updated != 1 {
+		t.Fatalf("force rescan: stats=%+v err=%v", stats, err)
+	}
+	if _, err := os.Stat(coverPath); err != nil {
+		t.Fatalf("cover not recreated on force scan: %v", err)
+	}
+}
