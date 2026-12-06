@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -17,10 +18,11 @@ import (
 
 const defaultPDFCacheMaxBytes = 512 << 20 // 512 MiB
 
-// PageData は 1 ページ分の配信画像データと Content-Type。
+// PageData は 1 ページ分の配信画像データ・Content-Type・ファイル名。
 type PageData struct {
 	Data        []byte
 	ContentType string
+	Filename    string
 }
 
 // GetPage は書籍の指定ページ (0 始まり) の画像を返す。
@@ -46,13 +48,21 @@ func (s *Service) GetPage(ctx context.Context, userID int64, b *Book, pageNum in
 		}
 		mime := meta.DetectImageMIME(raw, page.MediaType)
 		if meta.IsUniversalImageMIME(mime) || passthroughMIMEs[mime] {
-			return &PageData{Data: raw, ContentType: mime}, nil
+			return &PageData{
+				Data:        raw,
+				ContentType: mime,
+				Filename:    pageFilename(page.EntryPath, mime, pageNum),
+			}, nil
 		}
 		jpg, err := meta.ConvertPageToJPEG(ctx, raw, mime)
 		if err != nil {
 			return nil, err
 		}
-		return &PageData{Data: jpg, ContentType: "image/jpeg"}, nil
+		return &PageData{
+			Data:        jpg,
+			ContentType: "image/jpeg",
+			Filename:    pageFilename(page.EntryPath, "image/jpeg", pageNum),
+		}, nil
 
 	case meta.MIMEPDF:
 		localPath, err := s.pdfCache.Get(ctx, b, func() (*BookFile, error) {
@@ -65,9 +75,67 @@ func (s *Service) GetPage(ctx context.Context, userID int64, b *Book, pageNum in
 		if err != nil {
 			return nil, err
 		}
-		return &PageData{Data: jpg, ContentType: "image/jpeg"}, nil
+		return &PageData{
+			Data:        jpg,
+			ContentType: "image/jpeg",
+			Filename:    pageFilename("", "image/jpeg", pageNum),
+		}, nil
 	}
 	return nil, ErrNotFound
+}
+
+// pageFilename は EPUB のエントリパスと配信する Content-Type からページファイル名を決める。
+// 元のファイル名を活かしつつ、配信形式に合う拡張子に揃える (変換時や拡張子欠落・不一致時は補完・置換する)。
+func pageFilename(entryPath, contentType string, pageNum int) string {
+	normalized := strings.ReplaceAll(strings.TrimSpace(entryPath), "\\", "/")
+	base := path.Base(normalized)
+	if normalized == "" || base == "." || base == "/" {
+		base = ""
+	}
+	ext := path.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	if stem == "" {
+		stem = fmt.Sprintf("page-%d", pageNum+1)
+	}
+	return stem + resolveImageExt(contentType, ext)
+}
+
+func resolveImageExt(contentType, origExt string) string {
+	lower := strings.ToLower(origExt)
+	switch contentType {
+	case "image/jpeg":
+		if lower == ".jpg" || lower == ".jpeg" {
+			return origExt
+		}
+		return ".jpg"
+	case "image/png":
+		if lower == ".png" {
+			return origExt
+		}
+		return ".png"
+	case "image/gif":
+		if lower == ".gif" {
+			return origExt
+		}
+		return ".gif"
+	case "image/webp":
+		if lower == ".webp" {
+			return origExt
+		}
+		return ".webp"
+	case "image/jxl":
+		if lower == ".jxl" {
+			return origExt
+		}
+		return ".jxl"
+	case "image/avif":
+		if lower == ".avif" {
+			return origExt
+		}
+		return ".avif"
+	default:
+		return origExt
+	}
 }
 
 type inflightDownload struct {
