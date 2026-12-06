@@ -33,6 +33,8 @@ type Config struct {
 	SessionTTL        time.Duration
 	PageCacheMaxMB    int
 	PagePrefetch      int
+	// PagePrefetchParallel は先読みの同時圧縮数。0 なら自動 (CPU 数、最大 4)。
+	PagePrefetchParallel int
 }
 
 // Load は環境変数から設定を読み込み、検証する。
@@ -108,6 +110,9 @@ func load(getenv func(string) string) (*Config, error) {
 	}
 	if c.PagePrefetch, err = parseNonNegative(getenv("PAGE_PREFETCH"), 10); err != nil {
 		errs = append(errs, fmt.Errorf("PAGE_PREFETCH: %w", err))
+	}
+	if c.PagePrefetchParallel, err = parseNonNegative(getenv("PAGE_PREFETCH_PARALLEL"), 0); err != nil {
+		errs = append(errs, fmt.Errorf("PAGE_PREFETCH_PARALLEL: %w", err))
 	}
 	if v := getenv("TRUST_PROXY_HEADERS"); v != "" {
 		b, err := strconv.ParseBool(v)

@@ -107,12 +107,15 @@ func (s *Service) GetPage(ctx context.Context, userID int64, b *Book, pageNum in
 
 // pageSource は 1 冊の書籍からページを続けて取り出すためのハンドル。
 // EPUB は最初に必要になった時点で SMB 接続を開き、zip の中央ディレクトリを 1 回だけ読む。
+// 先読みでは複数のワーカーから同時に使う (ReadAt はオフセットを持たないため並行に読める)。
 type pageSource struct {
 	s      *Service
 	ctx    context.Context
 	userID int64
 	b      *Book
 
+	mu      sync.Mutex
+	gen     int // reset のたびに増える世代。どの接続で失敗したかの判定に使う
 	file    *BookFile
 	entries *meta.EPUBEntries
 }
@@ -122,6 +125,8 @@ func (s *Service) newPageSource(ctx context.Context, userID int64, b *Book) *pag
 }
 
 func (ps *pageSource) epub() (*meta.EPUBEntries, error) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
 	if ps.entries != nil {
 		return ps.entries, nil
 	}
@@ -144,7 +149,33 @@ func (ps *pageSource) pdf() (string, error) {
 	})
 }
 
+// generation は現在の接続の世代を返す。
+func (ps *pageSource) generation() int {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	return ps.gen
+}
+
+// reset は世代 gen の接続を捨て、次の読み出しで接続し直すようにする。
+// 他のワーカーが既に reset 済みなら何もせず false を返す (1 回の切断を重複して数えないため)。
+func (ps *pageSource) reset(gen int) bool {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.gen != gen {
+		return false
+	}
+	ps.closeLocked()
+	ps.gen++
+	return true
+}
+
 func (ps *pageSource) close() {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	ps.closeLocked()
+}
+
+func (ps *pageSource) closeLocked() {
 	if ps.file != nil {
 		ps.file.Close()
 		ps.file, ps.entries = nil, nil
@@ -171,7 +202,7 @@ func (s *Service) getCompressedPage(ctx context.Context, src *pageSource, pageNu
 		return nil, err
 	}
 	page, err := s.pageCache.Get(ctx, key, func() (*cachedPage, error) {
-		return renderCompressedPage(src.ctx, src, entry, pageNum, enc)
+		return renderCompressedPageFn(src.ctx, src, entry, pageNum, enc)
 	})
 	if err != nil {
 		return nil, err
@@ -182,6 +213,9 @@ func (s *Service) getCompressedPage(ctx context.Context, src *pageSource, pageNu
 		Filename:    pageFilename(entry.EntryPath, page.contentType, pageNum),
 	}, nil
 }
+
+// renderCompressedPageFn はテストで生成処理を差し替えるためのフック。
+var renderCompressedPageFn = renderCompressedPage
 
 func renderCompressedPage(ctx context.Context, src *pageSource, entry meta.Page, pageNum int, enc meta.PageEncoding) (*cachedPage, error) {
 	if src.b.MIME == meta.MIMEPDF {
