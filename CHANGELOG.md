@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/negineri/shoka/compare/v0.7.0...v0.8.0) (2026-12-06)
+
+
+### Features
+
+* **opds:** add pseQuality option to compress page images for mobile ([#31](https://github.com/negineri/shoka/issues/31)) ([eb80106](https://github.com/negineri/shoka/commit/eb80106471703dfdd6ec29058b5bb192ed12ce6f))
+
 ## [0.7.0](https://github.com/negineri/shoka/compare/v0.6.0...v0.7.0) (2026-12-06)
 
 
