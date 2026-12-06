@@ -20,7 +20,7 @@ env:
 jobs:
   # フォーマット・lint・go.mod の整合・依存脆弱性監査
   lint:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,7 +42,7 @@ jobs:
 
   # ユニットテスト・ハンドラの結合テスト（PDF のテストに poppler-utils が必要）
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,7 +60,7 @@ jobs:
 
   # 実際の Samba サーバーに対する結合テスト（ユーザー毎に別の共有・別の認証情報）
   smb:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
       SHOKA_REQUIRE_SMB: "1"
@@ -123,7 +123,7 @@ jobs:
 
   # コンテナイメージのビルドと起動確認（push はしない）
   docker:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

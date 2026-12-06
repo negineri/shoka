@@ -571,3 +571,78 @@ func TestListFacetsCoverSelection(t *testing.T) {
 		t.Errorf("tag-NoCover cover = %q, want empty", got.CoverBookID)
 	}
 }
+
+func TestSearchBooks(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	dir := t.TempDir()
+	writeEPUB(t, filepath.Join(dir, "a.epub"), "ノルウェイの森", "村上 春樹", "上下巻", 1, false)
+	writeEPUB(t, filepath.Join(dir, "b.epub"), "Other Book", "Bob Smith", "Misc", 1, false)
+	writeMetadataEPUB(t, filepath.Join(dir, "c.epub"), `<dc:title>Comic</dc:title>
+<dc:creator id="c1">原作 太郎</dc:creator><meta refines="#c1" property="role">aut</meta>
+<dc:creator id="c2">作画 花子</dc:creator><meta refines="#c2" property="role">ill</meta>
+<meta refines="#c2" property="file-as">サクガ ハナコ</meta>
+<dc:creator opf:role="trl" xmlns:opf="http://www.idpf.org/2007/opf">Translator Jane</dc:creator>
+<dc:publisher>架空 出版</dc:publisher>`)
+	src := e.addSource(t, 1, dir)
+	if _, err := e.svc.ScanSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		q    string
+		want string // 期待する唯一のヒットのタイトル。空ならヒットなし。
+	}{
+		{"村上", "ノルウェイの森"},
+		{"村上春樹", "ノルウェイの森"}, // 保存値の空白を無視する
+		{"村上 春樹", "ノルウェイの森"},
+		{"村上　春樹", "ノルウェイの森"}, // 全角空白区切り
+		{"ノルウェイ", "ノルウェイの森"},
+		{"上下", "ノルウェイの森"},           // シリーズ
+		{"tag-misc", "Other Book"},  // タグ
+		{"bobsmith", "Other Book"},  // 英字の大文字小文字と空白を無視する
+		{"作画花子", "Comic"},           // aut 以外の creator (ill)
+		{"サクガ", "Comic"},            // その読み
+		{"translatorjane", "Comic"}, // aut 以外の creator (EPUB2 の opf:role)
+		{"架空出版", "Comic"},           // 出版社
+		{"花子サクガ", ""},               // 名前と読みをまたいでは一致しない
+		{"村上 bob", ""},              // 全語に一致する必要がある
+		{"%", ""},
+	}
+	for _, c := range cases {
+		books, n, err := e.svc.ListBooks(ctx, 1, BookFilter{Query: c.q}, OrderTitle, 50, 0)
+		if err != nil {
+			t.Fatalf("%q: %v", c.q, err)
+		}
+		if c.want == "" {
+			if n != 0 {
+				t.Errorf("%q: got %d hits, want 0", c.q, n)
+			}
+			continue
+		}
+		if n != 1 || books[0].Title != c.want {
+			t.Errorf("%q: got %d hits %+v, want %q", c.q, n, books, c.want)
+		}
+	}
+	// 他ユーザーの書籍は検索に出ない。
+	if _, n, _ := e.svc.ListBooks(ctx, 2, BookFilter{Query: "村上"}, OrderTitle, 50, 0); n != 0 {
+		t.Errorf("user 2 search hits = %d", n)
+	}
+}
+
+// writeMetadataEPUB は OPF の metadata 要素の中身を指定して EPUB を書き出す。
+func writeMetadataEPUB(t *testing.T, p, metadata string) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name string, data []byte) {
+		w, _ := zw.Create(name)
+		w.Write(data)
+	}
+	add("META-INF/container.xml", []byte(`<container><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`))
+	add("content.opf", fmt.Appendf(nil, `<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">%s</metadata><manifest></manifest></package>`, metadata))
+	zw.Close()
+	if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

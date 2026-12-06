@@ -16,7 +16,7 @@ jobs:
   #   タグ push で release.yml を起動するため GITHUB_TOKEN ではなく GitHub App のトークンを使う）
   # ※ 待機中ジョブのキャンセルによるリリース取りこぼしを防ぐため cancel-in-progress は付けない
   release-please:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: renovate
     concurrency:
