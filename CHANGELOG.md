@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.0](https://github.com/negineri/shoka/compare/v0.8.0...v0.9.0) (2026-12-11)
+
+
+### Features
+
+* **library:** compress multiple pages of a book in parallel during prefetch ([#33](https://github.com/negineri/shoka/issues/33)) ([a742cbf](https://github.com/negineri/shoka/commit/a742cbff45aa2740b837f27425449d152d37a983))
+
+
+### Bug Fixes
+
+* **meta:** decode 4-component CMYK JPEG without Adobe APP14 marker ([#34](https://github.com/negineri/shoka/issues/34)) ([1a843d2](https://github.com/negineri/shoka/commit/1a843d20ece66815b3fdb2b9568c3e50e408e1d7))
+
 ## [0.8.0](https://github.com/negineri/shoka/compare/v0.7.0...v0.8.0) (2026-12-06)
 
 
