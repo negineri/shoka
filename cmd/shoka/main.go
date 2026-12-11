@@ -81,6 +81,7 @@ func run() error {
 
 		PageCacheMaxBytes: int64(cfg.PageCacheMaxMB) << 20,
 		PrefetchPages:     cfg.PagePrefetch,
+		PrefetchParallel:  cfg.PagePrefetchParallel,
 	})
 	if err != nil {
 		return err

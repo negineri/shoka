@@ -912,3 +912,87 @@ func TestPrefetchFailingJobEnds(t *testing.T) {
 		t.Fatal("failing prefetch job did not end")
 	}
 }
+
+func TestPrefetchParallel(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	box, _ := crypto.New(bytes.Repeat([]byte{1}, 32))
+	svc, err := NewService(Options{Store: NewStore(e.db), Box: box, DataDir: t.TempDir(), Workers: 1,
+		Dial:              func(ctx context.Context, c smbfs.Config) (smbfs.FS, error) { return smbfs.LocalFS{Root: c.Host}, nil },
+		PageCacheMaxBytes: 64 << 20, PrefetchPages: 10, PrefetchParallel: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.Close)
+	e.svc = svc
+
+	// 生成処理を差し替え、同時実行数を計測する。
+	var cur, peak atomic.Int32
+	orig := renderCompressedPageFn
+	t.Cleanup(func() { renderCompressedPageFn = orig })
+	renderCompressedPageFn = func(ctx context.Context, src *pageSource, entry meta.Page, pageNum int, enc meta.PageEncoding) (*cachedPage, error) {
+		n := cur.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+		defer cur.Add(-1)
+		return orig(ctx, src, entry, pageNum, enc)
+	}
+
+	var pngBuf bytes.Buffer
+	png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 8, 8)))
+	dir := t.TempDir()
+	imgs := make([][]byte, 8)
+	for i := range imgs {
+		imgs[i] = pngBuf.Bytes()
+	}
+	writeFixedLayoutEPUB(t, filepath.Join(dir, "a.epub"), imgs)
+	writeFixedLayoutEPUB(t, filepath.Join(dir, "b.epub"), imgs)
+	src := e.addSource(t, 1, dir)
+	if _, err := svc.ScanSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	books, _, _ := svc.ListBooks(ctx, 1, BookFilter{}, OrderTitle, 10, 0)
+	if len(books) != 2 {
+		t.Fatalf("books = %d", len(books))
+	}
+	opts := PageOptions{Encoding: meta.PageEncoding{MaxLongSide: 100, Quality: 70, Format: "image/jpeg"}}
+
+	// 1 冊だけでも複数ページを同時に圧縮する。
+	svc.PrefetchAround(1, books[0], 0, opts)
+	svc.prefetch.wg.Wait()
+	if got := peak.Load(); got != 3 {
+		t.Errorf("single book peak concurrency = %d, want 3", got)
+	}
+	for n := 1; n < 8; n++ {
+		k, _ := svc.pageCache.key(books[0], opts.Encoding, n)
+		if !svc.pageCache.Has(k) {
+			t.Errorf("page %d not prefetched", n)
+		}
+	}
+
+	// 2 冊同時でもサーバー全体の同時圧縮数は上限を超えない。
+	peak.Store(0)
+	svc.PrefetchAround(1, books[1], 0, opts)
+	svc.PrefetchAround(1, books[0], 0, PageOptions{Encoding: meta.PageEncoding{MaxLongSide: 50, Quality: 70, Format: "image/jpeg"}})
+	svc.prefetch.wg.Wait()
+	if got := peak.Load(); got > 3 || got < 2 {
+		t.Errorf("two books peak concurrency = %d, want 2..3", got)
+	}
+}
+
+func TestPageSourceResetCountsOnce(t *testing.T) {
+	ps := &pageSource{}
+	gen := ps.generation()
+	// 同じ接続で並行して失敗したワーカーのうち、reset できるのは 1 つだけ。
+	if !ps.reset(gen) || ps.reset(gen) {
+		t.Error("reset should succeed exactly once per generation")
+	}
+	if ps.generation() != gen+1 {
+		t.Errorf("generation = %d", ps.generation())
+	}
+}

@@ -3,7 +3,9 @@ package library
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/negineri/shoka/internal/meta"
@@ -12,8 +14,8 @@ import (
 const (
 	// prefetchBehind は先読みで前方向に用意するページ数 (見開きの戻りや読み返し用)。
 	prefetchBehind = 2
-	// prefetchWorkers は同時に動かす先読みジョブ数の上限。
-	prefetchWorkers = 2
+	// maxDefaultPrefetchParallel は並列数の既定値 (CPU 数) の上限。
+	maxDefaultPrefetchParallel = 4
 	// prefetchTimeout は先読みジョブ 1 件あたりの上限時間。
 	prefetchTimeout = 5 * time.Minute
 	// prefetchMaxFailures は先読みジョブを打ち切る連続失敗回数。
@@ -21,9 +23,12 @@ const (
 )
 
 // prefetcher は圧縮配信中の書籍について、閲覧位置の周辺ページを事前に圧縮してキャッシュする。
+// 1 冊の中でも parallel ページまで同時に圧縮する。sem はサーバー全体の同時圧縮数の上限で、
+// 複数の本の先読みが同時に動いても合計が parallel を超えない。
 type prefetcher struct {
-	ahead int
-	sem   chan struct{}
+	ahead    int
+	parallel int
+	sem      chan struct{}
 
 	mu   sync.Mutex
 	jobs map[string]*prefetchJob
@@ -37,11 +42,20 @@ type prefetchJob struct {
 	moved  bool
 }
 
-func newPrefetcher(ahead int) *prefetcher {
+// defaultPrefetchParallel は並列数の既定値 (CPU 数、最大 4)。
+func defaultPrefetchParallel() int {
+	return max(1, min(runtime.NumCPU(), maxDefaultPrefetchParallel))
+}
+
+func newPrefetcher(ahead, parallel int) *prefetcher {
+	if parallel <= 0 {
+		parallel = defaultPrefetchParallel()
+	}
 	return &prefetcher{
-		ahead: ahead,
-		sem:   make(chan struct{}, prefetchWorkers),
-		jobs:  map[string]*prefetchJob{},
+		ahead:    ahead,
+		parallel: parallel,
+		sem:      make(chan struct{}, parallel),
+		jobs:     map[string]*prefetchJob{},
 	}
 }
 
@@ -97,53 +111,20 @@ func (s *Service) runPrefetch(key string, job *prefetchJob, userID int64, b *Boo
 
 	ctx, cancel := context.WithTimeout(s.bgCtx, prefetchTimeout)
 	defer cancel()
-	select {
-	case p.sem <- struct{}{}:
-		defer func() { <-p.sem }()
-	case <-ctx.Done():
-		return
-	}
 
 	src := s.newPageSource(ctx, userID, b)
 	defer src.close()
 
-	failures := 0
+	var failures atomic.Int32
 	for {
 		p.mu.Lock()
 		center := job.center
 		job.moved = false
 		p.mu.Unlock()
 
-		moved := false
-		for _, n := range prefetchWindow(center, p.ahead, prefetchBehind, b.PageCount) {
-			p.mu.Lock()
-			moved = job.moved
-			p.mu.Unlock()
-			if moved {
-				break
-			}
-			k, err := s.pageCache.key(b, enc, n)
-			if err != nil {
-				return
-			}
-			if s.pageCache.Has(k) {
-				continue
-			}
-			if _, err := s.getCompressedPage(ctx, src, n, enc); err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				s.log.Debug("prefetch page", "book", b.ID, "page", n, "err", err)
-				// SMB 接続が切れている可能性があるので、次のページでは接続し直す。
-				// 失敗が続く場合はジョブを終え、次のページ要求での再起動に任せる。
-				src.close()
-				if failures++; failures >= prefetchMaxFailures {
-					s.log.Warn("prefetch aborted", "book", b.ID, "err", err)
-					return
-				}
-				continue
-			}
-			failures = 0
+		moved := s.prefetchPages(ctx, cancel, job, src, &failures, prefetchWindow(center, p.ahead, prefetchBehind, b.PageCount), enc)
+		if ctx.Err() != nil {
+			return
 		}
 		if !moved {
 			// 窓を処理し終えた後に位置が変わっていなければ終了する。
@@ -156,4 +137,75 @@ func (s *Service) runPrefetch(key string, job *prefetchJob, userID int64, b *Boo
 			p.mu.Unlock()
 		}
 	}
+}
+
+// prefetchPages は pages を優先順にワーカーへ渡し、最大 parallel ページを同時に圧縮する。
+// 途中で閲覧位置が変わったら新しいページの投入をやめ、処理中のページを待って true を返す。
+func (s *Service) prefetchPages(ctx context.Context, cancel context.CancelFunc, job *prefetchJob, src *pageSource,
+	failures *atomic.Int32, pages []int, enc meta.PageEncoding) (moved bool) {
+	p := s.prefetch
+	b := src.b
+	work := make(chan int)
+	var wg sync.WaitGroup
+	for range min(p.parallel, len(pages)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for n := range work {
+				s.prefetchPage(ctx, cancel, src, failures, n, enc)
+			}
+		}()
+	}
+
+dispatch:
+	for _, n := range pages {
+		p.mu.Lock()
+		moved = job.moved
+		p.mu.Unlock()
+		if moved {
+			break
+		}
+		k, err := s.pageCache.key(b, enc, n)
+		if err != nil {
+			break
+		}
+		if s.pageCache.Has(k) {
+			continue
+		}
+		select {
+		case work <- n:
+		case <-ctx.Done():
+			break dispatch
+		}
+	}
+	close(work)
+	wg.Wait()
+	return moved
+}
+
+// prefetchPage は 1 ページを圧縮してキャッシュする。サーバー全体の同時圧縮数は sem で制限する。
+func (s *Service) prefetchPage(ctx context.Context, cancel context.CancelFunc, src *pageSource, failures *atomic.Int32, n int, enc meta.PageEncoding) {
+	p := s.prefetch
+	select {
+	case p.sem <- struct{}{}:
+		defer func() { <-p.sem }()
+	case <-ctx.Done():
+		return
+	}
+	gen := src.generation()
+	if _, err := s.getCompressedPage(ctx, src, n, enc); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		s.log.Debug("prefetch page", "book", src.b.ID, "page", n, "err", err)
+		// SMB 接続が切れている可能性があるので接続を捨て、次のページでは接続し直す。
+		// 同じ接続での失敗は (並行して失敗した他のワーカーの分も含め) 1 回と数える。
+		// 失敗が続く場合はジョブを終え、次のページ要求での再起動に任せる。
+		if src.reset(gen) && failures.Add(1) >= prefetchMaxFailures {
+			s.log.Warn("prefetch aborted", "book", src.b.ID, "err", err)
+			cancel()
+		}
+		return
+	}
+	failures.Store(0)
 }

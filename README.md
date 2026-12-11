@@ -45,6 +45,7 @@ SMB 共有に保存した電子書籍 (EPUB / PDF) を、ユーザー毎に OPDS
 | `LOG_LEVEL` | | `info` | `debug` でアクセスログを出力 |
 | `PAGE_CACHE_MAX_MB` | | `1024` | 圧縮済みページ画像 (`pseQuality`) のディスクキャッシュ上限 (MiB)。`0` でキャッシュと先読みを無効化 |
 | `PAGE_PREFETCH` | | `10` | 圧縮配信時に、閲覧中ページの後ろを何ページ先読みして圧縮しておくか。`0` で無効 |
+| `PAGE_PREFETCH_PARALLEL` | | `0` (自動) | 先読みで同時に圧縮するページ数の上限 (サーバー全体)。`0` なら CPU 数 (最大 4)。1 冊の中でもこの数まで並列に圧縮します |
 
 ※ `ALLOWED_EMAILS` と `ALLOWED_GROUPS` のどちらかは必須です。
 

@@ -54,6 +54,8 @@ type Options struct {
 	PageCacheMaxBytes int64
 	// PrefetchPages は圧縮配信時に先読みする後続ページ数。0 以下なら先読みしない。
 	PrefetchPages int
+	// PrefetchParallel は先読みで同時に圧縮するページ数の上限 (サーバー全体)。0 以下なら CPU 数 (最大 4)。
+	PrefetchParallel int
 }
 
 // NewService creates a Service.
@@ -89,7 +91,7 @@ func NewService(o Options) (*Service, error) {
 		covers:       &Covers{Dir: filepath.Join(o.DataDir, "covers")},
 		pdfCache:     cache,
 		pageCache:    pages,
-		prefetch:     newPrefetcher(o.PrefetchPages),
+		prefetch:     newPrefetcher(o.PrefetchPages, o.PrefetchParallel),
 		tmpDir:       tmp,
 		allowedHosts: o.AllowedHosts,
 		log:          o.Logger,
