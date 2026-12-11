@@ -70,25 +70,62 @@ func Images(ctx context.Context, src []byte) (cover, thumb []byte, err error) {
 	return cover, thumb, nil
 }
 
-var pngSig = []byte("\x89PNG\r\n\x1a\n")
+var (
+	pngSig = []byte("\x89PNG\r\n\x1a\n")
+	// Adobe APP14 セグメント (transform=0: CMYK)。
+	// APP14 を欠く 4 コンポーネント JPEG を Go の image/jpeg で CMYK としてデコードするために補完する。
+	adobeAPP14CMYK = []byte{
+		0xFF, 0xEE, 0x00, 0x0E,
+		'A', 'd', 'o', 'b', 'e',
+		0x00, 0x64, // version 100
+		0x00, 0x00, // flags0
+		0x00, 0x00, // flags1
+		0x00, // color transform: 0 (CMYK)
+	}
+)
 
 func isPNG(src []byte) bool {
 	return bytes.HasPrefix(src, pngSig)
 }
 
+func isJPEG(src []byte) bool {
+	return len(src) >= 3 && src[0] == 0xff && src[1] == 0xd8 && src[2] == 0xff
+}
+
 // decodeRasterImage は寸法上限を検証しつつラスター画像をデコードする。
 // Go の image/png は補助チャンク (tEXt / iTXt 等) の CRC 不一致でも失敗するため、
 // PNG で失敗した場合は CRC 不正な補助チャンクのみを除外して再試行する。
+// また、Go の image/jpeg は Adobe APP14 マーカーを欠く 4 コンポーネント JPEG で失敗するため、
+// libjpeg と同様に CMYK として扱う APP14 マーカーを補完して再試行する。
 func decodeRasterImage(src []byte) (image.Image, error) {
 	img, err := decodeCheckedImage(src)
-	if err == nil || !isPNG(src) {
-		return img, err
+	if err == nil {
+		return img, nil
 	}
-	cleaned, ok := stripBadPNGAncillaryChunks(src)
-	if !ok {
+	if isPNG(src) {
+		if cleaned, ok := stripBadPNGAncillaryChunks(src); ok {
+			return decodeCheckedImage(cleaned)
+		}
 		return nil, err
 	}
-	return decodeCheckedImage(cleaned)
+	if isJPEG(src) && isMissingAdobeAPP14Error(err) {
+		patched := injectAdobeAPP14CMYK(src)
+		return decodeCheckedImage(patched)
+	}
+	return nil, err
+}
+
+func isMissingAdobeAPP14Error(err error) bool {
+	var unsupported jpeg.UnsupportedError
+	return errors.As(err, &unsupported) && strings.Contains(string(unsupported), "Adobe APP14")
+}
+
+func injectAdobeAPP14CMYK(src []byte) []byte {
+	out := make([]byte, 0, len(src)+len(adobeAPP14CMYK))
+	out = append(out, src[:2]...)
+	out = append(out, adobeAPP14CMYK...)
+	out = append(out, src[2:]...)
+	return out
 }
 
 func decodeCheckedImage(src []byte) (image.Image, error) {
