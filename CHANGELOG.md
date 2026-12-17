@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.10.0](https://github.com/negineri/shoka/compare/v0.9.0...v0.10.0) (2026-12-17)
+
+
+### Features
+
+* **device:** add device authorization flow ([#43](https://github.com/negineri/shoka/issues/43)) ([15e2236](https://github.com/negineri/shoka/commit/15e2236bbfaf391857a52df5d94cbe8955079815))
+* **opds:** add CORS support for browser-based readers ([96c1fff](https://github.com/negineri/shoka/commit/96c1fff83410127d6a55a06c861f28cde00374f7))
+
+
+### Bug Fixes
+
+* **deps:** update module golang.org/x/image to v0.49.0 ([#36](https://github.com/negineri/shoka/issues/36)) ([2d7a850](https://github.com/negineri/shoka/commit/2d7a8501d095a3c35fd43d5b28321086dee8cff2))
+
 ## [0.9.0](https://github.com/negineri/shoka/compare/v0.8.0...v0.9.0) (2026-12-11)
 
 
