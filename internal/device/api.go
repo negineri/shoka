@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/negineri/shoka/internal/auth"
+	"github.com/negineri/shoka/internal/opds"
 )
 
 // API は端末向けの (認証なしの) エンドポイント。
@@ -20,12 +21,18 @@ type API struct {
 	Limiter    *auth.RateLimiter
 	TrustProxy bool
 	Logger     *slog.Logger
+	// CORS があれば、ブラウザで動く別オリジンのリーダーからも呼べるようにする (CORS_ALLOWED_ORIGINS)。
+	CORS *opds.CORS
 }
 
 // Register は mux に端末向けのルートを登録する。
 func (a *API) Register(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/device/code", a.code)
-	mux.HandleFunc("POST /api/device/token", a.token)
+	mux.Handle("POST /api/device/code", a.CORS.Wrap(http.HandlerFunc(a.code)))
+	mux.Handle("POST /api/device/token", a.CORS.Wrap(http.HandlerFunc(a.token)))
+	if a.CORS != nil && len(a.CORS.Origins) > 0 {
+		// フォーム送信なら単純リクエストだが、JSON などで送るクライアントのためにプリフライトにも答える。
+		mux.HandleFunc("OPTIONS /api/device/", a.CORS.PreflightPost)
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

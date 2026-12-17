@@ -87,6 +87,23 @@ func TestDeviceUnknownCodeIsRateLimited(t *testing.T) {
 	}
 }
 
+func TestDeviceApproveDenyAreRateLimited(t *testing.T) {
+	fx := setup(t)
+	_, userCode, _, _ := fx.dev.Start("Quest")
+	for _, p := range []string{"/device/approve", "/device/deny", "/device/approve"} {
+		if code, _ := fx.post(t, p, url.Values{"code": {"BBBB-BBBB"}}); code != 404 {
+			t.Fatalf("%s unknown code: %d", p, code)
+		}
+	}
+	// 制限中は正しいコードでも承認できない
+	if code, _ := fx.post(t, "/device/approve", url.Values{"code": {userCode}}); code != http.StatusTooManyRequests {
+		t.Errorf("approve while limited: %d", code)
+	}
+	if code, _ := fx.post(t, "/device/deny", url.Values{"code": {userCode}}); code != http.StatusTooManyRequests {
+		t.Errorf("deny while limited: %d", code)
+	}
+}
+
 func TestDeviceLoginRedirectKeepsCode(t *testing.T) {
 	fx := setup(t)
 	res, err := http.Get(fx.srv.URL + "/device?code=ABCD-EFGH")
@@ -97,8 +114,23 @@ func TestDeviceLoginRedirectKeepsCode(t *testing.T) {
 	if res.Request.URL.Path != "/login" || res.Request.URL.Query().Get("next") != "/device?code=ABCD-EFGH" {
 		t.Fatalf("redirected to %s", res.Request.URL)
 	}
-	_, body := fx.get(t, "/login?next=%2F%2Fevil.example")
-	_ = body // ログイン済みなら / にリダイレクトされる
+	// ログイン済みなら next に戻すが、外部への next は / にする
+	noFollow := *fx.client
+	noFollow.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	for next, want := range map[string]string{
+		"%2F%2Fevil.example":            "/",
+		"https%3A%2F%2Fevil.example%2F": "/",
+		"%2Fdevice%3Fcode%3DABCD-EFGH":  "/device?code=ABCD-EFGH",
+	} {
+		r, err := noFollow.Get(fx.srv.URL + "/login?next=" + next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusFound || r.Header.Get("Location") != want {
+			t.Errorf("next=%s: %d Location=%q, want %q", next, r.StatusCode, r.Header.Get("Location"), want)
+		}
+	}
 	res, err = http.Get(fx.srv.URL + "/login?next=%2Fdevice%3Fcode%3DABCD-EFGH")
 	if err != nil {
 		t.Fatal(err)

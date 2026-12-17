@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/negineri/shoka/internal/auth"
+	"github.com/negineri/shoka/internal/opds"
 )
 
 func newAPI(t *testing.T) (*httptest.Server, *Store) {
@@ -90,5 +91,49 @@ func TestAPICodeRateLimit(t *testing.T) {
 	code, m := postForm(t, srv.URL+"/api/device/code", nil)
 	if code != http.StatusTooManyRequests || !strings.Contains(m["error"].(string), "slow_down") {
 		t.Errorf("limited: %d %v", code, m)
+	}
+}
+
+func TestAPICORS(t *testing.T) {
+	s := NewStore()
+	mux := http.NewServeMux()
+	(&API{Store: s, BaseURL: "https://shoka.example.com", Limiter: auth.NewRateLimiter(10, time.Minute),
+		Logger: slog.New(slog.DiscardHandler), CORS: &opds.CORS{Origins: []string{"https://reader.example.com"}}}).Register(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/device/code", strings.NewReader("client_name=x"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "https://reader.example.com")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.Header.Get("Access-Control-Allow-Origin") != "https://reader.example.com" {
+		t.Errorf("allowed origin: %v", res.Header)
+	}
+
+	req, _ = http.NewRequest(http.MethodOptions, srv.URL+"/api/device/token", nil)
+	req.Header.Set("Origin", "https://reader.example.com")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNoContent || res.Header.Get("Access-Control-Allow-Methods") != "POST, OPTIONS" {
+		t.Errorf("preflight: %d %v", res.StatusCode, res.Header)
+	}
+
+	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/api/device/code", nil)
+	req.Header.Set("Origin", "https://evil.example.com")
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Error("disallowed origin got CORS header")
 	}
 }
