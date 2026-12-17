@@ -18,12 +18,12 @@ a { color: var(--accent); }
 main { max-width: 880px; margin: 0 auto; padding: 16px; }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px 20px; margin-bottom: 16px; }
 .card.highlight { background: var(--highlight); }
-h1 { font-size: 1.4rem; margin-top: 0; } h2 { font-size: 1.15rem; }
+h1 { font-size: 1.4rem; margin-top: 0; } h2 { font-size: 1.15rem; } h3 { font-size: 1rem; margin: 0 0 6px; }
 table { width: 100%; border-collapse: collapse; margin-top: 12px; }
 th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
 th { white-space: nowrap; }
 .table-wrap { overflow-x: auto; }
-input[type=text], input[type=number], input[type=password] { width: 100%; padding: 8px; border: 1px solid var(--border);
+input[type=text], input[type=number], input[type=password], select { width: 100%; padding: 8px; border: 1px solid var(--border);
   border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; }
 label { display: block; }
 label.check { display: flex; gap: 8px; align-items: center; }
@@ -50,3 +50,8 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: 
 .flash { padding: 10px 14px; border-radius: 6px; background: var(--highlight); }
 .error { padding: 10px 14px; border-radius: 6px; border: 1px solid var(--danger); color: var(--danger); }
 .error-text { color: var(--danger); font-size: .9rem; }
+.url-builder { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+.url-builder select { max-width: 320px; display: block; margin-top: 4px; }
+.checks-group { border: 0; padding: 0; margin: 0; }
+.checks-group legend { padding: 0; margin-bottom: 4px; }
+.checks { display: flex; gap: 8px 16px; flex-wrap: wrap; }
