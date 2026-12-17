@@ -21,6 +21,7 @@ import (
 	"github.com/negineri/shoka/internal/auth"
 	"github.com/negineri/shoka/internal/crypto"
 	"github.com/negineri/shoka/internal/db"
+	"github.com/negineri/shoka/internal/device"
 	"github.com/negineri/shoka/internal/library"
 	"github.com/negineri/shoka/internal/smbfs"
 )
@@ -32,6 +33,7 @@ type fixture struct {
 	as     *auth.Store
 	lib    *library.Service
 	user   *auth.User
+	dev    *device.Store
 }
 
 func setup(t *testing.T) *fixture {
@@ -56,7 +58,8 @@ func setup(t *testing.T) *fixture {
 	sessions := &auth.Sessions{Store: as, TTL: time.Hour}
 	logger := slog.New(slog.DiscardHandler)
 	h := &Handler{Auth: as, Lib: lib, Sessions: sessions, BaseURL: "https://opds.example.com", Logger: logger,
-		OIDC: &auth.OIDC{Store: as, Sessions: sessions, Box: box, Logger: logger}}
+		OIDC:    &auth.OIDC{Store: as, Sessions: sessions, Box: box, Logger: logger},
+		Devices: device.NewStore(), DeviceLimiter: auth.NewRateLimiter(3, time.Minute)}
 	mux := http.NewServeMux()
 	if err := h.Register(mux); err != nil {
 		t.Fatal(err)
@@ -70,7 +73,7 @@ func setup(t *testing.T) *fixture {
 	jar, _ := cookiejar.New(nil)
 	su, _ := url.Parse(srv.URL)
 	jar.SetCookies(su, []*http.Cookie{{Name: auth.SessionCookieName, Value: tok}})
-	return &fixture{srv: srv, client: &http.Client{Jar: jar}, csrf: sess.CSRF, as: as, lib: lib, user: u}
+	return &fixture{srv: srv, client: &http.Client{Jar: jar}, csrf: sess.CSRF, as: as, lib: lib, user: u, dev: h.Devices}
 }
 
 func (fx *fixture) get(t *testing.T, p string) (int, string) {

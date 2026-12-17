@@ -45,17 +45,26 @@ func (c *CORS) Wrap(next http.Handler) http.Handler {
 // Preflight は OPTIONS リクエスト (プリフライト) に認証なしで答えるハンドラ。
 // 許可していないオリジンには CORS ヘッダーを付けずに返すので、ブラウザ側で拒否される。
 func (c *CORS) Preflight(w http.ResponseWriter, r *http.Request) {
+	c.preflight(w, r, corsAllowMethods, corsAllowHeaders, http.MethodGet, http.MethodHead)
+}
+
+// PreflightPost は POST だけを受け付けるエンドポイント (端末の接続 API など) のプリフライトに答える。
+func (c *CORS) PreflightPost(w http.ResponseWriter, r *http.Request) {
+	c.preflight(w, r, "POST, OPTIONS", "Content-Type", http.MethodPost)
+}
+
+func (c *CORS) preflight(w http.ResponseWriter, r *http.Request, allowMethods, allowHeaders string, methods ...string) {
 	h := w.Header()
 	h.Add("Vary", "Origin")
 	h.Add("Vary", "Access-Control-Request-Method")
 	h.Add("Vary", "Access-Control-Request-Headers")
-	h.Set("Allow", corsAllowMethods)
+	h.Set("Allow", allowMethods)
 	origin := r.Header.Get("Origin")
 	method := r.Header.Get("Access-Control-Request-Method")
-	if c != nil && c.allowed(origin) && (method == http.MethodGet || method == http.MethodHead) {
+	if c != nil && c.allowed(origin) && slices.Contains(methods, method) {
 		h.Set("Access-Control-Allow-Origin", origin)
-		h.Set("Access-Control-Allow-Methods", corsAllowMethods)
-		h.Set("Access-Control-Allow-Headers", corsAllowHeaders)
+		h.Set("Access-Control-Allow-Methods", allowMethods)
+		h.Set("Access-Control-Allow-Headers", allowHeaders)
 		h.Set("Access-Control-Max-Age", strconv.Itoa(corsMaxAge))
 	}
 	w.WriteHeader(http.StatusNoContent)

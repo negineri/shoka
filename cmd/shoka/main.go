@@ -17,6 +17,7 @@ import (
 	"github.com/negineri/shoka/internal/config"
 	"github.com/negineri/shoka/internal/crypto"
 	"github.com/negineri/shoka/internal/db"
+	"github.com/negineri/shoka/internal/device"
 	"github.com/negineri/shoka/internal/library"
 	"github.com/negineri/shoka/internal/opds"
 	"github.com/negineri/shoka/internal/web"
@@ -122,10 +123,15 @@ func run() error {
 		}
 		_, _ = w.Write([]byte("ok"))
 	})
+	cors := &opds.CORS{Origins: cfg.CORSAllowedOrigins}
 	(&opds.Handler{Lib: lib, BaseURL: cfg.BaseURL.String(), Title: "Shoka", Logger: logger,
-		CORS: &opds.CORS{Origins: cfg.CORSAllowedOrigins}}).Register(mux, basic.Wrap)
+		CORS: cors}).Register(mux, basic.Wrap)
+	devices := device.NewStore()
+	(&device.API{Store: devices, BaseURL: cfg.BaseURL.String(), Limiter: auth.NewRateLimiter(30, 10*time.Minute),
+		TrustProxy: cfg.TrustProxyHeaders, Logger: logger, CORS: cors}).Register(mux)
 	webHandler := &web.Handler{Auth: authStore, Lib: lib, Sessions: sessions, OIDC: oidcHandler,
-		BaseURL: cfg.BaseURL.String(), Logger: logger}
+		BaseURL: cfg.BaseURL.String(), Logger: logger,
+		Devices: devices, DeviceLimiter: auth.NewRateLimiter(10, 10*time.Minute)}
 	if err := webHandler.Register(mux); err != nil {
 		return err
 	}

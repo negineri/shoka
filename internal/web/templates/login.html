@@ -2,8 +2,8 @@
 {{define "content"}}
 <section class="card">
   <h1>Shoka</h1>
-  {{if .Data}}<p>ログアウトしました。</p>{{end}}
+  {{if .Data.LoggedOut}}<p>ログアウトしました。</p>{{end}}
   <p>アプリパスワードの発行やライブラリの設定にはログインが必要です。</p>
-  <p><a class="button" href="/auth/login">シングルサインオンでログイン</a></p>
+  <p><a class="button" href="{{.Data.LoginURL}}">シングルサインオンでログイン</a></p>
 </section>
 {{end}}

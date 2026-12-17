@@ -14,6 +14,8 @@ SMB 共有に保存した電子書籍 (EPUB / PDF) を、ユーザー毎に OPDS
 | `/` , `/settings/...` | 管理画面 (OIDC ログイン必須) |
 | `/auth/login`, `/auth/callback` | OIDC ログイン |
 | `/opds` | OPDS カタログ (Basic 認証: OPDS ユーザー名 + アプリパスワード) |
+| `/device` | 端末に表示されたコードを入力して接続を承認する画面 (OIDC ログイン必須) |
+| `/api/device/code`, `/api/device/token` | 端末向けのコード接続 API (認証なし) |
 | `/healthz` | ヘルスチェック |
 
 データは `DATA_DIR` 配下に保存されます。
@@ -71,11 +73,29 @@ go run ./cmd/shoka
 3. 「アプリパスワード」で端末用のパスワードを発行します (表示は発行時の 1 回のみ)。
 4. ComicShare で OPDS サーバーを追加し、URL `${BASE_URL}/opds`、ユーザー名 (画面に表示される OPDS ユーザー名)、アプリパスワードを入力します。
 
+## コードで端末を接続する
+
+Meta Quest のように文字入力が手間な端末向けに、アプリパスワードを手で入れずに接続する方法があります。OAuth 2.0 Device Authorization Grant (RFC 8628) と同じ流れです。
+
+1. 端末のアプリが `POST /api/device/code` (フォーム `client_name`) を呼び、`user_code` (例: `BCDF-GHJK`) と `verification_uri` を画面に出します。
+2. 利用者が PC やスマホで `${BASE_URL}/device` を開き (未ログインなら OIDC でログイン)、コードを入力して「接続する」を押します。このとき、その端末用のアプリパスワード (名前の末尾が「(コードで接続)」) が発行されます。
+3. 端末は `POST /api/device/token` (フォーム `device_code`) を `interval` 秒ごとに呼びます。承認前は `400 {"error":"authorization_pending"}`、承認後は `200 {"opds_url", "username", "password"}` を 1 回だけ返します。
+
+| 項目 | 内容 |
+| --- | --- |
+| 有効期限 | 10 分。認可待ちはメモリにだけ保持するので、再起動すると端末はやり直しになります |
+| 応答の `error` | `authorization_pending`, `slow_down` (間隔が短すぎる), `expired_token` (期限切れ・受け取り済み), `access_denied` (拒否された) |
+| 制限 | コードの発行は IP 毎に 10 分間で 30 回まで。コードの入力ミスはユーザー毎に 10 分間で 10 回まで |
+
+`CORS_ALLOWED_ORIGINS` を設定している場合は、この 2 つの API にも同じオリジンで CORS ヘッダーを付けます (プリフライトは `POST` を許可)。
+
+コードは 20 種類の英大文字 8 桁 (約 2.6 × 10^10 通り) で、入力はログイン済みのユーザーに限られます。端末を使わなくなったら、「アプリパスワード」から失効させてください。
+
 ## ブラウザ版リーダーから使う (CORS)
 
 別オリジンの Web アプリ (Meta Quest のブラウザで動くリーダーなど) から `fetch` で `/opds` を読む場合は、`CORS_ALLOWED_ORIGINS` にそのアプリのオリジンを設定します。
 
-- 対象は `/opds` 配下のみです。管理画面には CORS ヘッダーを付けません。
+- 対象は `/opds` 配下と、コードで接続する API (`/api/device/code`, `/api/device/token`) です。管理画面には CORS ヘッダーを付けません。
 - オリジンは完全一致で比較します (`*` やサブドメインのワイルドカードは不可)。既定ポート (`:443` / `:80`) と末尾の `/` は無視します。
 - 認証はアプリパスワードを `Authorization: Basic ...` ヘッダーで送ってください。Cookie は使わないため `Access-Control-Allow-Credentials` は返しません (`credentials: "include"` は不要です)。
 - プリフライト (`OPTIONS`) は認証なしで応答し、`Authorization` と `Range` ヘッダーを許可します。401 / 429 にも CORS ヘッダーを付けるので、認証失敗をアプリ側で判別できます。

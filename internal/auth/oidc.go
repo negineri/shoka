@@ -51,6 +51,8 @@ type flowState struct {
 	Nonce    string    `json:"n"`
 	Verifier string    `json:"v"`
 	Expires  time.Time `json:"e"`
+	// Next はログイン後に戻るパス (SafeNext で検証済み)。
+	Next string `json:"x,omitempty"`
 }
 
 // IdP が起動時に到達できなくてもサーバーは起動できるよう、プロバイダは初回利用時に取得する。
@@ -94,7 +96,7 @@ func (o *OIDC) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := flowState{State: randomString(), Nonce: randomString(), Verifier: oauth2.GenerateVerifier(),
-		Expires: time.Now().Add(10 * time.Minute)}
+		Expires: time.Now().Add(10 * time.Minute), Next: SafeNext(r.URL.Query().Get("next"))}
 	raw, _ := json.Marshal(st)
 	sealed, err := o.Box.Seal(raw, []byte(flowCookieName))
 	if err != nil {
@@ -269,7 +271,7 @@ func (o *OIDC) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	o.Sessions.SetCookie(w, token)
 	o.Logger.Info("login", "user", u.ID, "username", u.OPDSUsername)
-	http.Redirect(w, r, "/", http.StatusFound)
+	http.Redirect(w, r, SafeNext(st.Next), http.StatusFound)
 }
 
 // Logout はセッションを破棄する (POST、CSRF 検証済みであること)。

@@ -12,11 +12,13 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/negineri/shoka/internal/auth"
+	"github.com/negineri/shoka/internal/device"
 	"github.com/negineri/shoka/internal/library"
 	"github.com/negineri/shoka/internal/smbfs"
 )
@@ -35,6 +37,10 @@ type Handler struct {
 	OIDC     *auth.OIDC
 	BaseURL  string
 	Logger   *slog.Logger
+	// Devices がある場合、コードで端末を接続する画面 (/device) を有効にする。
+	Devices *device.Store
+	// DeviceLimiter はユーザー毎のコード入力ミスを制限する。
+	DeviceLimiter *auth.RateLimiter
 
 	pages map[string]*template.Template
 }
@@ -56,7 +62,7 @@ func fmtTime(v any) string {
 
 func (h *Handler) parse() error {
 	h.pages = map[string]*template.Template{}
-	for _, name := range []string{"login", "home", "app_passwords", "sources", "source_form"} {
+	for _, name := range []string{"login", "home", "app_passwords", "sources", "source_form", "device"} {
 		t, err := template.New(name).Funcs(template.FuncMap{"fmtTime": fmtTime}).
 			ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html")
 		if err != nil {
@@ -94,6 +100,12 @@ func (h *Handler) Register(mux *http.ServeMux) error {
 		"POST /settings/sources/{id}":              h.saveSource,
 		"POST /settings/sources/{id}/delete":       h.deleteSource,
 		"POST /settings/sources/{id}/scan":         h.scanSource,
+	}
+	if h.Devices != nil {
+		authed["GET /device"] = h.deviceForm
+		authed["POST /device"] = h.deviceSubmit
+		authed["POST /device/approve"] = h.deviceApprove
+		authed["POST /device/deny"] = h.deviceDeny
 	}
 	for pattern, fn := range authed {
 		mux.Handle(pattern, h.Sessions.Require(fn))
@@ -148,17 +160,22 @@ func (h *Handler) fail(w http.ResponseWriter, err error) {
 }
 
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
+	next := auth.SafeNext(r.URL.Query().Get("next"))
 	if c, err := r.Cookie(auth.SessionCookieName); err == nil {
 		if _, err := h.Auth.GetSession(r.Context(), c.Value); err == nil {
-			http.Redirect(w, r, "/", http.StatusFound)
+			http.Redirect(w, r, next, http.StatusFound) //nolint:gosec // next は SafeNext で自サーバー内のパスに限定済み
 			return
 		}
 	}
-	h.render(w, r, http.StatusOK, "login", pageData{})
+	loginURL := "/auth/login"
+	if next != "/" {
+		loginURL += "?next=" + url.QueryEscape(next)
+	}
+	h.render(w, r, http.StatusOK, "login", pageData{Data: map[string]any{"LoginURL": loginURL}})
 }
 
 func (h *Handler) loginDone(w http.ResponseWriter, r *http.Request) {
-	h.render(w, r, http.StatusOK, "login", pageData{Data: true})
+	h.render(w, r, http.StatusOK, "login", pageData{Data: map[string]any{"LoginURL": "/auth/login", "LoggedOut": true}})
 }
 
 func (h *Handler) home(w http.ResponseWriter, r *http.Request) {
