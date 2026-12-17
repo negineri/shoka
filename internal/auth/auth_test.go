@@ -220,3 +220,20 @@ func TestAllowed(t *testing.T) {
 		t.Errorf("parseClaims = %+v", cl)
 	}
 }
+
+func TestSafeNext(t *testing.T) {
+	cases := map[string]string{
+		"":                       "/",
+		"/device?code=ABCD-EFGH": "/device?code=ABCD-EFGH",
+		"//evil.example/x":       "/",
+		"/\\evil.example":        "/",
+		"https://evil.example/":  "/",
+		"device":                 "/",
+		"/a\r\nb":                "/",
+	}
+	for in, want := range cases {
+		if got := SafeNext(in); got != want {
+			t.Errorf("SafeNext(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

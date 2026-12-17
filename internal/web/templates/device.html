@@ -1,0 +1,47 @@
+{{define "title"}}端末を接続 - Shoka{{end}}
+{{define "content"}}
+{{if eq .Data.Done "approved"}}
+<section class="card highlight">
+  <h1>接続しました</h1>
+  <p>端末にアプリパスワードを送りました。端末の画面が切り替わるまで少し待ってください。</p>
+  <p>発行したパスワードは<a href="/settings/app-passwords">アプリパスワード</a>の一覧に「(コードで接続)」付きの名前で載ります。端末を使わなくなったら失効させてください。</p>
+</section>
+{{else if eq .Data.Done "denied"}}
+<section class="card">
+  <h1>接続を拒否しました</h1>
+  <p>端末にはパスワードを送っていません。</p>
+</section>
+{{else if .Data.Request}}
+<section class="card">
+  <h1>この端末を接続しますか？</h1>
+  <dl class="kv">
+    <dt>端末</dt><dd>{{.Data.Request.ClientName}}</dd>
+    <dt>コード</dt><dd><code>{{.Data.Code}}</code></dd>
+  </dl>
+  <p>端末に表示されているコードと同じなら「接続する」を押してください。あなた (<code>{{.User.OPDSUsername}}</code>) のライブラリを読めるアプリパスワードを新しく発行して、その端末に送ります。</p>
+  <p>自分で操作していない端末のコードなら、接続しないでください。</p>
+  <div class="row">
+    <form method="post" action="/device/approve" class="inline">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="code" value="{{.Data.Code}}">
+      <button type="submit">接続する</button>
+    </form>
+    <form method="post" action="/device/deny" class="inline">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="code" value="{{.Data.Code}}">
+      <button type="submit" class="danger">拒否する</button>
+    </form>
+  </div>
+</section>
+{{else}}
+<section class="card">
+  <h1>端末を接続</h1>
+  <p>Meta Quest などの端末のアプリに表示された 8 文字のコードを入力してください。</p>
+  <form method="post" action="/device" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>コード <input type="text" name="code" value="{{.Data.Code}}" maxlength="16" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" required autofocus></label>
+    <button type="submit">次へ</button>
+  </form>
+</section>
+{{end}}
+{{end}}

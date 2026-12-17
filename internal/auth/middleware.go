@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -181,7 +182,11 @@ func (s *Sessions) Require(next http.Handler) http.Handler {
 		}
 		if sess == nil {
 			if r.Method == http.MethodGet || r.Method == http.MethodHead {
-				http.Redirect(w, r, "/login", http.StatusFound)
+				target := "/login"
+				if next := SafeNext(r.URL.RequestURI()); next != "/" {
+					target += "?next=" + url.QueryEscape(next)
+				}
+				http.Redirect(w, r, target, http.StatusFound)
 			} else {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 			}
@@ -197,4 +202,17 @@ func (s *Sessions) Require(next http.Handler) http.Handler {
 		ctx := context.WithValue(WithUser(r.Context(), sess.User), sessionKeyCtx, sess)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// SafeNext はログイン後に戻る先として、このサーバー内のパスだけを許す。
+// 外部 URL やプロトコル相対 URL (//evil.example) は "/" にする。
+func SafeNext(next string) string {
+	if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.HasPrefix(next, "/\\") {
+		return "/"
+	}
+	u, err := url.Parse(next)
+	if err != nil || u.Scheme != "" || u.Host != "" || strings.ContainsAny(next, "\r\n\\") {
+		return "/"
+	}
+	return next
 }
