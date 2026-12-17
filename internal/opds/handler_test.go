@@ -54,6 +54,11 @@ type fixture struct {
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
+	return setupWithCORS(t, nil)
+}
+
+func setupWithCORS(t *testing.T, cors *CORS) *fixture {
+	t.Helper()
 	ctx := context.Background()
 	d, err := db.Open(ctx, ":memory:")
 	if err != nil {
@@ -87,7 +92,7 @@ func setup(t *testing.T) *fixture {
 	ba := &auth.BasicAuth{Store: as, Limiter: auth.NewRateLimiter(100, 0), Realm: "OPDS"}
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	h := &Handler{Lib: lib, BaseURL: srv.URL, Title: "Test", Logger: slog.New(slog.DiscardHandler)}
+	h := &Handler{Lib: lib, BaseURL: srv.URL, Title: "Test", Logger: slog.New(slog.DiscardHandler), CORS: cors}
 	h.Register(mux, ba.Wrap)
 	fx.srv = srv
 	return fx

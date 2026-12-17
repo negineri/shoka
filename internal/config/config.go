@@ -29,10 +29,12 @@ type Config struct {
 	ScanWorkers       int
 	TrustProxyHeaders bool
 	SMBAllowedHosts   []string
-	LogLevel          string
-	SessionTTL        time.Duration
-	PageCacheMaxMB    int
-	PagePrefetch      int
+	// CORSAllowedOrigins は /opds への CORS を許可するオリジン (正規化済み)。空なら CORS 無効。
+	CORSAllowedOrigins []string
+	LogLevel           string
+	SessionTTL         time.Duration
+	PageCacheMaxMB     int
+	PagePrefetch       int
 	// PagePrefetchParallel は先読みの同時圧縮数。0 なら自動 (CPU 数、最大 4)。
 	PagePrefetchParallel int
 }
@@ -114,6 +116,14 @@ func load(getenv func(string) string) (*Config, error) {
 	if c.PagePrefetchParallel, err = parseNonNegative(getenv("PAGE_PREFETCH_PARALLEL"), 0); err != nil {
 		errs = append(errs, fmt.Errorf("PAGE_PREFETCH_PARALLEL: %w", err))
 	}
+	for _, o := range splitList(getenv("CORS_ALLOWED_ORIGINS")) {
+		n, err := normalizeOrigin(o)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("CORS_ALLOWED_ORIGINS: %w", err))
+			continue
+		}
+		c.CORSAllowedOrigins = append(c.CORSAllowedOrigins, n)
+	}
 	if v := getenv("TRUST_PROXY_HEADERS"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -146,6 +156,25 @@ func parseNonNegative(v string, def int) (int, error) {
 		return 0, fmt.Errorf("must be a non-negative integer: %q", v)
 	}
 	return n, nil
+}
+
+// normalizeOrigin は "https://reader.example.com" 形式のオリジンを検証し、ブラウザが送る Origin ヘッダーと
+// 比較できる形 (scheme と host を小文字、末尾スラッシュなし) にする。パスやクエリ、ワイルドカードは受け付けない。
+func normalizeOrigin(v string) (string, error) {
+	u, err := url.Parse(strings.TrimSuffix(v, "/"))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil || strings.Contains(u.Host, "*") {
+		return "", fmt.Errorf("invalid origin %q (expected e.g. https://reader.example.com)", v)
+	}
+	host := strings.ToLower(u.Host)
+	// ブラウザは既定ポートを Origin に含めない。
+	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
+		host = strings.ToLower(u.Hostname())
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+	}
+	return u.Scheme + "://" + host, nil
 }
 
 func withDefault(v, def string) string {

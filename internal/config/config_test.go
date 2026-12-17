@@ -53,3 +53,31 @@ func TestLoadErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadCORSOrigins(t *testing.T) {
+	m := validEnv()
+	c, err := load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.CORSAllowedOrigins) != 0 {
+		t.Errorf("CORS should be disabled by default: %v", c.CORSAllowedOrigins)
+	}
+
+	m["CORS_ALLOWED_ORIGINS"] = "https://Reader.Example.com/, http://localhost:5173, https://a.example.com:443, http://[::1]:80"
+	c, err = load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"https://reader.example.com", "http://localhost:5173", "https://a.example.com", "http://[::1]"}
+	if strings.Join(c.CORSAllowedOrigins, " ") != strings.Join(want, " ") {
+		t.Errorf("CORSAllowedOrigins = %v, want %v", c.CORSAllowedOrigins, want)
+	}
+
+	for _, bad := range []string{"*", "reader.example.com", "https://reader.example.com/app", "ftp://x", "https://*.example.com", "https://u:p@x.example.com"} {
+		m["CORS_ALLOWED_ORIGINS"] = bad
+		if _, err := load(env(m)); err == nil || !strings.Contains(err.Error(), "CORS_ALLOWED_ORIGINS") {
+			t.Errorf("%q: expected CORS_ALLOWED_ORIGINS error, got %v", bad, err)
+		}
+	}
+}
