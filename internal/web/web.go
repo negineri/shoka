@@ -163,7 +163,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	next := auth.SafeNext(r.URL.Query().Get("next"))
 	if c, err := r.Cookie(auth.SessionCookieName); err == nil {
 		if _, err := h.Auth.GetSession(r.Context(), c.Value); err == nil {
-			http.Redirect(w, r, next, http.StatusFound)
+			http.Redirect(w, r, next, http.StatusFound) //nolint:gosec // next は SafeNext で自サーバー内のパスに限定済み
 			return
 		}
 	}
