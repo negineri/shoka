@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/negineri/shoka/compare/v0.10.0...v0.11.0) (2026-12-17)
+
+
+### Features
+
+* **opds:** carry PSE options in path and add URL builder ([#44](https://github.com/negineri/shoka/issues/44)) ([b22db74](https://github.com/negineri/shoka/commit/b22db744590a2415389529c34b1f046ecf261f09))
+
 ## [0.10.0](https://github.com/negineri/shoka/compare/v0.9.0...v0.10.0) (2026-12-17)
 
 
