@@ -125,6 +125,11 @@ func TestHomeAndAppPasswords(t *testing.T) {
 	if code != 200 || !strings.Contains(body, "https://opds.example.com/opds") || !strings.Contains(body, "alice") {
 		t.Fatalf("home: %d", code)
 	}
+	for _, want := range []string{`data-opds-base="https://opds.example.com/opds"`, `name="pseQuality"`, `name="pseFormats"`, `value="low"`, `value="webp"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("home missing %s", want)
+		}
+	}
 	code, body = fx.post(t, "/settings/app-passwords", url.Values{"name": {"iPad <b>"}})
 	if code != 200 {
 		t.Fatalf("create: %d %s", code, body)

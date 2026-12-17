@@ -2,6 +2,7 @@ package opds
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -60,10 +61,14 @@ func (h *Handler) Register(mux *http.ServeMux, wrap func(http.Handler) http.Hand
 		"GET /opds/books/{id}/thumb":              h.cover(true),
 		"GET /opds/books/{id}/pages/{pageNumber}": h.pageImage,
 	}
+	inner := http.NewServeMux()
 	for pattern, fn := range routes {
+		inner.HandleFunc(pattern, fn)
 		// CORS は認証より外側に置き、401 / 429 にもヘッダーを付ける。
 		mux.Handle(pattern, h.CORS.Wrap(wrap(fn)))
 	}
+	// クエリを落とす OPDS クライアント (ComicShare の検索など) 向けに、/opds/pse/<opts>/... 形式も受け付ける。
+	mux.Handle("GET /opds/pse/", h.CORS.Wrap(wrap(h.withPSEPrefix(inner))))
 	if h.CORS != nil && len(h.CORS.Origins) > 0 {
 		// プリフライトには Authorization が付かないので、認証を通さずに答える。
 		mux.HandleFunc("OPTIONS /opds", h.CORS.Preflight)
@@ -71,18 +76,47 @@ func (h *Handler) Register(mux *http.ServeMux, wrap func(http.Handler) http.Hand
 	}
 }
 
+type (
+	pseCtxKey     struct{}
+	origURICtxKey struct{}
+)
+
+// withPSEPrefix は /opds/pse/<opts>/... のプレフィックスを解釈し、PSE 設定と元の URI を
+// コンテキストに載せて内部 mux へ渡す。不正なオプションは 404 を返す。
+func (h *Handler) withPSEPrefix(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seg, ok := strings.CutPrefix(r.URL.Path, "/opds/pse/")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		optsStr, rest, hasSlash := strings.Cut(seg, "/")
+		pse, ok := parsePSEPath(optsStr)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		target := "/opds"
+		if hasSlash && rest != "" {
+			target += "/" + rest
+		}
+		ctx := context.WithValue(r.Context(), pseCtxKey{}, pse)
+		ctx = context.WithValue(ctx, origURICtxKey{}, r.URL.RequestURI())
+		r2 := r.Clone(ctx)
+		r2.URL.Path = target
+		r2.URL.RawPath = ""
+		next.ServeHTTP(w, r2)
+	})
+}
+
 func (h *Handler) url(p string) string { return h.BaseURL + p }
 
-// urlWithPSE は p に PSE 関連のクエリ (pseOpts.query) を付ける。
-func (h *Handler) urlWithPSE(p, pseQuery string) string {
-	if pseQuery == "" {
+// urlWithPSE は /opds 配下のパス p に PSE 関連のプレフィックス (pseOpts.path) を付ける。
+func (h *Handler) urlWithPSE(p, psePath string) string {
+	if psePath == "" {
 		return h.url(p)
 	}
-	sep := "?"
-	if strings.Contains(p, "?") {
-		sep = "&"
-	}
-	return h.url(p + sep + pseQuery)
+	return h.url("/opds/pse/" + psePath + strings.TrimPrefix(p, "/opds"))
 }
 
 // pseQualityPresets は pseQuality で選べる圧縮プリセット (長辺上限 px, JPEG 品質, WebP 品質)。
@@ -91,41 +125,74 @@ var pseQualityPresets = map[string]struct{ maxLongSide, jpegQuality, webpQuality
 	"medium": {2048, 80, 75},
 }
 
-// pseOpts はクライアントが OPDS URL に付けた PSE 関連のクエリ。全リンクに引き継ぐ。
+// pseOpts はクライアントが OPDS URL に付けた PSE 関連の設定。パス (/opds/pse/<opts>) として全リンクに引き継ぐ。
 type pseOpts struct {
-	query       string          // 正規化済みクエリ文字列 (例: "pseFormats=jxl,webp&pseQuality=low")
-	formats     string          // 正規化済み pseFormats (例: "jxl,webp")
+	path        string          // 正規化済みパスセグメント (例: "low-jxl-webp")
+	formats     []string        // 正規化・昇順ソート済み pseFormats (例: ["jxl", "webp"])
 	passthrough map[string]bool // 無変換配信を許可する MIME type
 	quality     string          // 圧縮プリセット名 (空なら圧縮しない)
 }
 
+func formatPSEPath(quality string, formats []string) string {
+	tokens := make([]string, 0, 1+len(formats))
+	if quality != "" {
+		tokens = append(tokens, quality)
+	}
+	tokens = append(tokens, formats...)
+	return strings.Join(tokens, "-")
+}
+
+func parsePSEPath(seg string) (pseOpts, bool) {
+	if seg == "" {
+		return pseOpts{}, false
+	}
+	var o pseOpts
+	seenFmt := map[string]bool{}
+	for _, part := range strings.Split(seg, "-") {
+		tok := strings.ToLower(part)
+		if tok == "" {
+			return pseOpts{}, false
+		}
+		if _, ok := pseQualityPresets[tok]; ok {
+			if o.quality != "" && o.quality != tok {
+				return pseOpts{}, false
+			}
+			o.quality = tok
+			continue
+		}
+		if mime, ok := pseFormatMIMEs[tok]; ok {
+			if !seenFmt[tok] {
+				seenFmt[tok] = true
+				o.formats = append(o.formats, tok)
+				if o.passthrough == nil {
+					o.passthrough = map[string]bool{}
+				}
+				o.passthrough[mime] = true
+			}
+			continue
+		}
+		return pseOpts{}, false
+	}
+	sort.Strings(o.formats)
+	return o, true
+}
+
 func parsePSE(r *http.Request) pseOpts {
 	var o pseOpts
-	o.formats, o.passthrough = parsePSEFormats(r)
+	if fromPath, ok := r.Context().Value(pseCtxKey{}).(pseOpts); ok {
+		o = fromPath
+	}
+	if fmts, mimes := parsePSEFormats(r); len(fmts) > 0 {
+		o.formats = fmts
+		o.passthrough = mimes
+	}
 	if q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("pseQuality"))); q != "" {
 		if _, ok := pseQualityPresets[q]; ok {
 			o.quality = q
 		}
 	}
-	var parts []string
-	if o.formats != "" {
-		parts = append(parts, "pseFormats="+o.formats)
-	}
-	if o.quality != "" {
-		parts = append(parts, "pseQuality="+o.quality)
-	}
-	o.query = strings.Join(parts, "&")
+	o.path = formatPSEPath(o.quality, o.formats)
 	return o
-}
-
-// addTo はページングリンク用のクエリに PSE 関連の値を追加する。
-func (o pseOpts) addTo(q url.Values) {
-	if o.formats != "" {
-		q.Set("pseFormats", o.formats)
-	}
-	if o.quality != "" {
-		q.Set("pseQuality", o.quality)
-	}
 }
 
 // encoding は圧縮プリセットからページのエンコード設定を返す。
@@ -145,13 +212,12 @@ func (o pseOpts) pageOptions() library.PageOptions {
 	return library.PageOptions{Passthrough: o.passthrough, Encoding: o.encoding()}
 }
 
-func parsePSEFormats(r *http.Request) (param string, mimes map[string]bool) {
+func parsePSEFormats(r *http.Request) (tokens []string, mimes map[string]bool) {
 	raw := r.URL.Query().Get("pseFormats")
 	if raw == "" {
-		return "", nil
+		return nil, nil
 	}
 	seen := map[string]bool{}
-	var tokens []string
 	for _, part := range strings.Split(raw, ",") {
 		tok := strings.ToLower(strings.TrimSpace(part))
 		mime, ok := pseFormatMIMEs[tok]
@@ -166,10 +232,10 @@ func parsePSEFormats(r *http.Request) (param string, mimes map[string]bool) {
 		mimes[mime] = true
 	}
 	if len(tokens) == 0 {
-		return "", nil
+		return nil, nil
 	}
 	sort.Strings(tokens)
-	return strings.Join(tokens, ","), mimes
+	return tokens, mimes
 }
 
 func userID(r *http.Request) int64 { return auth.UserFrom(r.Context()).ID }
@@ -204,9 +270,13 @@ func (h *Handler) fail(w http.ResponseWriter, err error) {
 
 // baseFeed は全フィード共通のリンク (self, start, search) を付ける。
 func (h *Handler) baseFeed(r *http.Request, id, title, kind, pf string) *Feed {
+	selfURI := r.URL.RequestURI()
+	if orig, ok := r.Context().Value(origURICtxKey{}).(string); ok && orig != "" {
+		selfURI = orig
+	}
 	f := NewFeed("urn:shoka:"+id, title, time.Now())
 	f.Links = []Link{
-		{Rel: "self", Href: h.url(r.URL.RequestURI()), Type: kind},
+		{Rel: "self", Href: h.url(selfURI), Type: kind},
 		{Rel: "start", Href: h.urlWithPSE("/opds", pf), Type: TypeNavigation, Title: h.Title},
 		{Rel: "search", Href: h.urlWithPSE("/opds/opensearch.xml", pf), Type: TypeOpenSearch},
 		{Rel: "search", Href: h.urlWithPSE("/opds/search?q={searchTerms}", pf), Type: TypeAcquisition},
@@ -215,7 +285,7 @@ func (h *Handler) baseFeed(r *http.Request, id, title, kind, pf string) *Feed {
 }
 
 func (h *Handler) root(w http.ResponseWriter, r *http.Request) {
-	pf := parsePSE(r).query
+	pf := parsePSE(r).path
 	f := h.baseFeed(r, "root", h.Title, TypeNavigation, pf)
 	f.Author = &Person{Name: auth.UserFrom(r.Context()).OPDSUsername}
 	nav := func(id, title, desc, href, rel string) Entry {
@@ -256,7 +326,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) openSearch(w http.ResponseWriter, r *http.Request) {
-	pf := parsePSE(r).query
+	pf := parsePSE(r).path
 	d := OpenSearchDescription{Xmlns: "http://a9.com/-/spec/opensearch/1.1/", ShortName: h.Title,
 		Description: "タイトル・著者・シリーズ・タグ・出版社で検索", InputEncoding: "UTF-8", OutputEncoding: "UTF-8"}
 	d.URL.Type = TypeAcquisition
@@ -275,16 +345,14 @@ func (h *Handler) facets(kind library.FacetKind) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p := page(r)
 		pse := parsePSE(r)
-		pf := pse.query
+		pf := pse.path
 		items, total, err := h.Lib.ListFacets(r.Context(), userID(r), kind, PageSize, (p-1)*PageSize)
 		if err != nil {
 			h.fail(w, err)
 			return
 		}
 		f := h.baseFeed(r, fm.path, fm.title, TypeNavigation, pf)
-		q := url.Values{}
-		pse.addTo(q)
-		h.paginate(f, "/opds/"+fm.path, q, p, total, TypeNavigation)
+		h.paginate(f, "/opds/"+fm.path, pf, url.Values{}, p, total, TypeNavigation)
 		for _, it := range items {
 			links := []Link{{Rel: "subsection", Href: h.urlWithPSE(fmt.Sprintf("/opds/%s/%d", fm.path, it.ID), pf),
 				Type: TypeAcquisition, Count: it.Count}}
@@ -329,7 +397,7 @@ func (h *Handler) facetBooks(kind library.FacetKind) http.HandlerFunc {
 	}
 }
 
-func (h *Handler) paginate(f *Feed, basePath string, q url.Values, p, total int, kind string) {
+func (h *Handler) paginate(f *Feed, basePath, pf string, q url.Values, p, total int, kind string) {
 	link := func(n int) string {
 		v := url.Values{}
 		for k, vs := range q {
@@ -338,10 +406,11 @@ func (h *Handler) paginate(f *Feed, basePath string, q url.Values, p, total int,
 		if n > 1 {
 			v.Set("page", strconv.Itoa(n))
 		}
+		u := h.urlWithPSE(basePath, pf)
 		if len(v) == 0 {
-			return h.url(basePath)
+			return u
 		}
-		return h.url(basePath + "?" + v.Encode())
+		return u + "?" + v.Encode()
 	}
 	last := max(1, (total+PageSize-1)/PageSize)
 	if p > 1 {
@@ -357,7 +426,7 @@ func (h *Handler) paginate(f *Feed, basePath string, q url.Values, p, total int,
 func (h *Handler) bookList(w http.ResponseWriter, r *http.Request, id, title string, filter library.BookFilter, order library.Order) {
 	p := page(r)
 	pse := parsePSE(r)
-	pf := pse.query
+	pf := pse.path
 	books, total, err := h.Lib.ListBooks(r.Context(), userID(r), filter, order, PageSize, (p-1)*PageSize)
 	if err != nil {
 		h.fail(w, err)
@@ -369,8 +438,7 @@ func (h *Handler) bookList(w http.ResponseWriter, r *http.Request, id, title str
 	if filter.Query != "" {
 		q.Set("q", filter.Query)
 	}
-	pse.addTo(q)
-	h.paginate(f, r.URL.Path, q, p, total, TypeAcquisition)
+	h.paginate(f, r.URL.Path, pf, q, p, total, TypeAcquisition)
 	for _, b := range books {
 		f.Entries = append(f.Entries, h.bookEntry(b, pse))
 	}
@@ -378,7 +446,7 @@ func (h *Handler) bookList(w http.ResponseWriter, r *http.Request, id, title str
 }
 
 func (h *Handler) bookEntry(b *library.Book, pse pseOpts) Entry {
-	pf := pse.query
+	pf := pse.path
 	e := Entry{
 		ID:        "urn:uuid:" + b.ID,
 		Title:     b.Title,

@@ -311,21 +311,21 @@ func TestOPDSPSEAndFormatsPropagation(t *testing.T) {
 
 	fx := &fixture{srv: srv, pw: map[string]string{"alice": alicePW, "bob": bobPW}}
 
-	// 1. pseFormats の正規化と全リンクへの引き継ぎ。
+	// 1. pseFormats の正規化と全リンクへの引き継ぎ (パス形式 /opds/pse/<opts> で発行する)。
 	rootBody, _ := io.ReadAll(fx.get(t, "alice", "/opds?pseFormats=WebP,bogus,jxl,jxl").Body)
 	rootXML := string(rootBody)
 	if !strings.Contains(rootXML, `xmlns:pse="http://vaemendis.net/opds-pse/ns"`) {
 		t.Error("missing xmlns:pse")
 	}
 	for _, want := range []string{
-		`/opds?pseFormats=jxl,webp`,
-		`/opds/opensearch.xml?pseFormats=jxl,webp`,
-		`/opds/search?q={searchTerms}&amp;pseFormats=jxl,webp`,
-		`/opds/recent?pseFormats=jxl,webp`,
-		`/opds/all?pseFormats=jxl,webp`,
-		`/opds/authors?pseFormats=jxl,webp`,
-		`/opds/series?pseFormats=jxl,webp`,
-		`/opds/tags?pseFormats=jxl,webp`,
+		`/opds/pse/jxl-webp"`,
+		`/opds/pse/jxl-webp/opensearch.xml"`,
+		`/opds/pse/jxl-webp/search?q={searchTerms}"`,
+		`/opds/pse/jxl-webp/recent"`,
+		`/opds/pse/jxl-webp/all"`,
+		`/opds/pse/jxl-webp/authors"`,
+		`/opds/pse/jxl-webp/series"`,
+		`/opds/pse/jxl-webp/tags"`,
 	} {
 		if !strings.Contains(rootXML, want) {
 			t.Errorf("root feed missing %q", want)
@@ -349,12 +349,12 @@ func TestOPDSPSEAndFormatsPropagation(t *testing.T) {
 	}
 
 	osBody, _ := io.ReadAll(fx.get(t, "alice", "/opds/opensearch.xml?pseFormats=jxl").Body)
-	if !strings.Contains(string(osBody), `/opds/search?q={searchTerms}&amp;pseFormats=jxl`) {
+	if !strings.Contains(string(osBody), `/opds/pse/jxl/search?q={searchTerms}"`) {
 		t.Errorf("opensearch missing pseFormats: %s", osBody)
 	}
 
 	authorsBody, _ := io.ReadAll(fx.get(t, "alice", "/opds/authors?pseFormats=jxl").Body)
-	if !strings.Contains(string(authorsBody), `?pseFormats=jxl`) {
+	if !strings.Contains(string(authorsBody), `/opds/pse/jxl/authors/`) {
 		t.Errorf("authors feed missing pseFormats: %s", authorsBody)
 	}
 
@@ -383,7 +383,7 @@ func TestOPDSPSEAndFormatsPropagation(t *testing.T) {
 			t.Errorf("non-PSE book %q unexpectedly has pse:stream", e.Title)
 		}
 	}
-	if !strings.HasSuffix(streamHref, "/opds/books/"+mangaID+"/pages/{pageNumber}?pseFormats=jxl") {
+	if !strings.HasSuffix(streamHref, "/opds/pse/jxl/books/"+mangaID+"/pages/{pageNumber}") {
 		t.Errorf("stream href = %q", streamHref)
 	}
 	if !strings.Contains(allXML, `pse:count="2"`) {
@@ -742,9 +742,9 @@ func TestOPDSPSEQuality(t *testing.T) {
 	(&Handler{Lib: lib, BaseURL: srv.URL, Title: "Test", Logger: slog.New(slog.DiscardHandler)}).Register(mux, ba.Wrap)
 	fx := &fixture{srv: srv, pw: map[string]string{"alice": pw}}
 
-	// 1. pseQuality は正規化して pseFormats と共に全リンクへ引き継ぐ。不正値は無視する。
+	// 1. pseQuality は正規化して pseFormats と共にパス形式 (/opds/pse/<opts>) で全リンクへ引き継ぐ。不正値は無視する。
 	rootBody, _ := io.ReadAll(fx.get(t, "alice", "/opds?pseQuality=LOW&pseFormats=jxl").Body)
-	for _, want := range []string{`/opds/all?pseFormats=jxl&amp;pseQuality=low`, `/opds/search?q={searchTerms}&amp;pseFormats=jxl&amp;pseQuality=low`} {
+	for _, want := range []string{`/opds/pse/low-jxl/all"`, `/opds/pse/low-jxl/search?q={searchTerms}"`, `/opds/pse/low-jxl/opensearch.xml"`} {
 		if !strings.Contains(string(rootBody), want) {
 			t.Errorf("root feed missing %q: %s", want, rootBody)
 		}
@@ -754,7 +754,7 @@ func TestOPDSPSEQuality(t *testing.T) {
 		t.Errorf("invalid pseQuality leaked: %s", bogusBody)
 	}
 
-	// 2. stream リンクは圧縮後の形式 (JPEG) を示し、pseQuality を引き継ぐ。
+	// 2. stream リンクは圧縮後の形式 (JPEG) を示し、pseQuality をパスで引き継ぐ。
 	feed := decodeFeed(t, fx.get(t, "alice", "/opds/all?pseQuality=low"))
 	var stream *Link
 	for i, l := range feed.Entries[0].Links {
@@ -762,30 +762,71 @@ func TestOPDSPSEQuality(t *testing.T) {
 			stream = &feed.Entries[0].Links[i]
 		}
 	}
-	if stream == nil || stream.Type != "image/jpeg" || !strings.HasSuffix(stream.Href, "/pages/{pageNumber}?pseQuality=low") {
+	if stream == nil || stream.Type != "image/jpeg" || !strings.HasSuffix(stream.Href, "/opds/pse/low/books/"+bookID+"/pages/{pageNumber}") {
 		t.Fatalf("stream link = %+v", stream)
 	}
 	if got := decodeFeed(t, fx.get(t, "alice", "/opds/all?pseQuality=low&pseFormats=webp")).Entries[0].Links; !slices.ContainsFunc(got, func(l Link) bool {
-		return l.Rel == RelStream && l.Type == "image/webp"
+		return l.Rel == RelStream && l.Type == "image/webp" && strings.HasSuffix(l.Href, "/opds/pse/low-webp/books/"+bookID+"/pages/{pageNumber}")
 	}) {
 		t.Errorf("webp stream type missing: %+v", got)
 	}
 
-	// 3. ページは長辺 1600px の JPEG に縮小される。無指定なら元の PNG。
-	res := fx.get(t, "alice", "/opds/books/"+bookID+"/pages/0?pseQuality=low")
-	body, _ := io.ReadAll(res.Body)
-	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/jpeg" {
-		t.Fatalf("compressed page: status=%d ct=%q", res.StatusCode, res.Header.Get("Content-Type"))
+	// 3. パス形式 (/opds/pse/<opts>) でのルート・OpenSearch・検索・ページ配信・self リンク・正規化・クエリ併用。
+	pseRoot := decodeFeed(t, fx.get(t, "alice", "/opds/pse/WebP-LOW-webp"))
+	if !slices.ContainsFunc(pseRoot.Links, func(l Link) bool { return l.Rel == "self" && strings.HasSuffix(l.Href, "/opds/pse/WebP-LOW-webp") }) {
+		t.Errorf("pse root self link = %+v", pseRoot.Links)
 	}
-	cfg, err := jpeg.DecodeConfig(bytes.NewReader(body))
-	if err != nil || cfg.Width != 800 || cfg.Height != 1600 {
-		t.Errorf("compressed page = %dx%d err=%v, want 800x1600", cfg.Width, cfg.Height, err)
+	if !slices.ContainsFunc(pseRoot.Links, func(l Link) bool {
+		return l.Rel == "search" && l.Type == TypeOpenSearch && strings.HasSuffix(l.Href, "/opds/pse/low-webp/opensearch.xml")
+	}) {
+		t.Errorf("pse root opensearch link = %+v", pseRoot.Links)
 	}
-	if len(body) >= pngBuf.Len() {
-		t.Errorf("compressed page not smaller: %d >= %d", len(body), pngBuf.Len())
+	osBody, _ := io.ReadAll(fx.get(t, "alice", "/opds/pse/low/opensearch.xml").Body)
+	if !strings.Contains(string(osBody), `/opds/pse/low/search?q={searchTerms}"`) {
+		t.Errorf("pse opensearch template = %s", osBody)
 	}
-	if cd := res.Header.Get("Content-Disposition"); !strings.Contains(cd, `filename="big.jpg"`) {
-		t.Errorf("Content-Disposition = %q", cd)
+	searchFeed := decodeFeed(t, fx.get(t, "alice", "/opds/pse/low/search?q=Big"))
+	if len(searchFeed.Entries) != 1 || !slices.ContainsFunc(searchFeed.Entries[0].Links, func(l Link) bool {
+		return l.Rel == RelStream && l.Type == "image/jpeg" && strings.HasSuffix(l.Href, "/opds/pse/low/books/"+bookID+"/pages/{pageNumber}")
+	}) {
+		t.Errorf("pse search stream link = %+v", searchFeed.Entries)
+	}
+	if !slices.ContainsFunc(searchFeed.Links, func(l Link) bool { return l.Rel == "self" && strings.HasSuffix(l.Href, "/opds/pse/low/search?q=Big") }) {
+		t.Errorf("pse search self link = %+v", searchFeed.Links)
+	}
+	// パス + クエリ併用ではクエリ側で上書き・補完する。
+	merged := decodeFeed(t, fx.get(t, "alice", "/opds/pse/low/all?pseFormats=webp"))
+	if !slices.ContainsFunc(merged.Links, func(l Link) bool { return l.Rel == "start" && strings.HasSuffix(l.Href, "/opds/pse/low-webp") }) {
+		t.Errorf("merged start link = %+v", merged.Links)
+	}
+	override := decodeFeed(t, fx.get(t, "alice", "/opds/pse/low/all?pseQuality=medium"))
+	if !slices.ContainsFunc(override.Links, func(l Link) bool { return l.Rel == "start" && strings.HasSuffix(l.Href, "/opds/pse/medium") }) {
+		t.Errorf("override start link = %+v", override.Links)
+	}
+	// 不正な PSE パスは 404。
+	for _, bad := range []string{"/opds/pse/", "/opds/pse/bogus", "/opds/pse/low-medium", "/opds/pse/low--webp", "/opds/pse/low/pse/medium"} {
+		if r := fx.get(t, "alice", bad); r.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want 404", bad, r.StatusCode)
+		}
+	}
+
+	// 4. ページは長辺 1600px の JPEG に縮小される (パス形式・従来クエリ形式とも)。無指定なら元の PNG。
+	for _, pageURL := range []string{"/opds/pse/low/books/" + bookID + "/pages/0", "/opds/books/" + bookID + "/pages/0?pseQuality=low"} {
+		res := fx.get(t, "alice", pageURL)
+		body, _ := io.ReadAll(res.Body)
+		if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/jpeg" {
+			t.Fatalf("compressed page (%s): status=%d ct=%q", pageURL, res.StatusCode, res.Header.Get("Content-Type"))
+		}
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(body))
+		if err != nil || cfg.Width != 800 || cfg.Height != 1600 {
+			t.Errorf("compressed page (%s) = %dx%d err=%v, want 800x1600", pageURL, cfg.Width, cfg.Height, err)
+		}
+		if len(body) >= pngBuf.Len() {
+			t.Errorf("compressed page (%s) not smaller: %d >= %d", pageURL, len(body), pngBuf.Len())
+		}
+		if cd := res.Header.Get("Content-Disposition"); !strings.Contains(cd, `filename="big.jpg"`) {
+			t.Errorf("Content-Disposition (%s) = %q", pageURL, cd)
+		}
 	}
 	raw := fx.get(t, "alice", "/opds/books/"+bookID+"/pages/0")
 	if raw.Header.Get("Content-Type") != "image/png" {

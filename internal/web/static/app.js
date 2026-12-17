@@ -17,6 +17,26 @@ document.addEventListener("submit", (e) => {
 });
 
 (() => {
+  const builder = document.querySelector("[data-opds-builder]");
+  if (!builder) return;
+  const base = builder.dataset.opdsBase;
+  const out = builder.querySelector("[data-opds-url]");
+  const copyBtn = builder.querySelector("[data-opds-copy]");
+  const quality = builder.querySelector('select[name="pseQuality"]');
+  const formats = Array.from(builder.querySelectorAll('input[name="pseFormats"]'));
+  const update = () => {
+    const tokens = [];
+    if (quality && quality.value) tokens.push(quality.value);
+    tokens.push(...formats.filter((el) => el.checked).map((el) => el.value).sort());
+    const url = tokens.length > 0 ? `${base}/pse/${tokens.join("-")}` : base;
+    if (out) out.textContent = url;
+    if (copyBtn) copyBtn.dataset.copy = url;
+  };
+  builder.addEventListener("change", update);
+  update();
+})();
+
+(() => {
   const tbody = document.querySelector("tbody[data-poll-sources]");
   if (!tbody || tbody.dataset.hasScanning !== "1") return;
   const url = tbody.dataset.pollSources;

@@ -1,6 +1,6 @@
 {{define "title"}}ホーム - Shoka{{end}}
 {{define "content"}}
-<section class="card">
+<section class="card" data-opds-builder data-opds-base="{{.Data.OPDSURL}}">
   <h1>ようこそ、{{if .User.DisplayName}}{{.User.DisplayName}}{{else}}{{.User.OPDSUsername}}{{end}} さん</h1>
   <h2>ComicShare への登録方法</h2>
   <ol>
@@ -9,10 +9,29 @@
     <li>ComicShare で「OPDS」サーバーを追加し、次の情報を入力します。</li>
   </ol>
   <dl class="kv">
-    <dt>URL</dt><dd><code>{{.Data.OPDSURL}}</code> <button type="button" class="copy" data-copy="{{.Data.OPDSURL}}">コピー</button></dd>
+    <dt>URL</dt><dd><code data-opds-url>{{.Data.OPDSURL}}</code> <button type="button" class="copy" data-opds-copy data-copy="{{.Data.OPDSURL}}">コピー</button></dd>
     <dt>ユーザー名</dt><dd><code>{{.User.OPDSUsername}}</code> <button type="button" class="copy" data-copy="{{.User.OPDSUsername}}">コピー</button></dd>
     <dt>パスワード</dt><dd>発行したアプリパスワード</dd>
   </dl>
+  <div class="url-builder stack">
+    <h3>配信オプションで URL を作成 (任意)</h3>
+    <p class="muted">オプションを選ぶと上の URL が更新されます。モバイル回線用など、画質を変えた URL を追加で登録して使い分けられます。</p>
+    <label>画質
+      <select name="pseQuality">
+        <option value="">圧縮しない (オリジナル)</option>
+        <option value="medium">中 (長辺 2048px)</option>
+        <option value="low">低 (長辺 1600px・モバイル向け)</option>
+      </select>
+    </label>
+    <fieldset class="checks-group">
+      <legend>無変換で配信する形式 (クライアントが対応している場合のみ)</legend>
+      <div class="checks">
+        <label class="check"><input type="checkbox" name="pseFormats" value="avif"> AVIF</label>
+        <label class="check"><input type="checkbox" name="pseFormats" value="jxl"> JPEG XL (JXL)</label>
+        <label class="check"><input type="checkbox" name="pseFormats" value="webp"> WebP (圧縮時は WebP で出力)</label>
+      </div>
+    </fieldset>
+  </div>
 </section>
 <section class="card">
   <h2>ライブラリの状態</h2>
