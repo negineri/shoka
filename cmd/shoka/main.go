@@ -122,7 +122,8 @@ func run() error {
 		}
 		_, _ = w.Write([]byte("ok"))
 	})
-	(&opds.Handler{Lib: lib, BaseURL: cfg.BaseURL.String(), Title: "Shoka", Logger: logger}).Register(mux, basic.Wrap)
+	(&opds.Handler{Lib: lib, BaseURL: cfg.BaseURL.String(), Title: "Shoka", Logger: logger,
+		CORS: &opds.CORS{Origins: cfg.CORSAllowedOrigins}}).Register(mux, basic.Wrap)
 	webHandler := &web.Handler{Auth: authStore, Lib: lib, Sessions: sessions, OIDC: oidcHandler,
 		BaseURL: cfg.BaseURL.String(), Logger: logger}
 	if err := webHandler.Register(mux); err != nil {

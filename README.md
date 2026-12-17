@@ -41,6 +41,7 @@ SMB 共有に保存した電子書籍 (EPUB / PDF) を、ユーザー毎に OPDS
 | `SCAN_INTERVAL` | | `1h` | 定期スキャンの間隔 |
 | `SCAN_WORKERS` | | `4` | メタデータ抽出の同時実行数 |
 | `SESSION_TTL` | | `168h` | ブラウザセッションの有効期間 |
+| `CORS_ALLOWED_ORIGINS` | | (無効) | `/opds` へのブラウザからのアクセスを許可するオリジン (カンマ区切り、例: `https://reader.example.com`)。ブラウザで動く OPDS リーダーから使う場合に設定。詳細は「ブラウザ版リーダーから使う (CORS)」を参照 |
 | `TRUST_PROXY_HEADERS` | | `false` | `X-Forwarded-For` をレートリミットのクライアント IP 判定に使う |
 | `LOG_LEVEL` | | `info` | `debug` でアクセスログを出力 |
 | `PAGE_CACHE_MAX_MB` | | `1024` | 圧縮済みページ画像 (`pseQuality`) のディスクキャッシュ上限 (MiB)。`0` でキャッシュと先読みを無効化 |
@@ -69,6 +70,16 @@ go run ./cmd/shoka
 2. 「ライブラリ」で SMB 共有を登録します (サーバー、共有名、共有内のフォルダ、ユーザー名、パスワード)。保存時に接続テストを行い、成功するとバックグラウンドでスキャンが始まります。
 3. 「アプリパスワード」で端末用のパスワードを発行します (表示は発行時の 1 回のみ)。
 4. ComicShare で OPDS サーバーを追加し、URL `${BASE_URL}/opds`、ユーザー名 (画面に表示される OPDS ユーザー名)、アプリパスワードを入力します。
+
+## ブラウザ版リーダーから使う (CORS)
+
+別オリジンの Web アプリ (Meta Quest のブラウザで動くリーダーなど) から `fetch` で `/opds` を読む場合は、`CORS_ALLOWED_ORIGINS` にそのアプリのオリジンを設定します。
+
+- 対象は `/opds` 配下のみです。管理画面には CORS ヘッダーを付けません。
+- オリジンは完全一致で比較します (`*` やサブドメインのワイルドカードは不可)。既定ポート (`:443` / `:80`) と末尾の `/` は無視します。
+- 認証はアプリパスワードを `Authorization: Basic ...` ヘッダーで送ってください。Cookie は使わないため `Access-Control-Allow-Credentials` は返しません (`credentials: "include"` は不要です)。
+- プリフライト (`OPTIONS`) は認証なしで応答し、`Authorization` と `Range` ヘッダーを許可します。401 / 429 にも CORS ヘッダーを付けるので、認証失敗をアプリ側で判別できます。
+- `Content-Disposition`, `Content-Range`, `Accept-Ranges`, `WWW-Authenticate`, `Retry-After` をアプリから読めるようにしています。
 
 ## OPDS URL のオプション
 

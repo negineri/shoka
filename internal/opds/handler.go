@@ -36,6 +36,8 @@ type Handler struct {
 	BaseURL string // 例: https://opds.example.com (末尾スラッシュなし)
 	Title   string
 	Logger  *slog.Logger
+	// CORS は別オリジンのブラウザからのアクセスを許可する設定。nil または Origins が空なら CORS ヘッダーを付けない。
+	CORS *CORS
 }
 
 // Register は mux に /opds 配下のルートを登録する。wrap には認証ミドルウェアを渡す。
@@ -59,7 +61,13 @@ func (h *Handler) Register(mux *http.ServeMux, wrap func(http.Handler) http.Hand
 		"GET /opds/books/{id}/pages/{pageNumber}": h.pageImage,
 	}
 	for pattern, fn := range routes {
-		mux.Handle(pattern, wrap(fn))
+		// CORS は認証より外側に置き、401 / 429 にもヘッダーを付ける。
+		mux.Handle(pattern, h.CORS.Wrap(wrap(fn)))
+	}
+	if h.CORS != nil && len(h.CORS.Origins) > 0 {
+		// プリフライトには Authorization が付かないので、認証を通さずに答える。
+		mux.HandleFunc("OPTIONS /opds", h.CORS.Preflight)
+		mux.HandleFunc("OPTIONS /opds/", h.CORS.Preflight)
 	}
 }
 
