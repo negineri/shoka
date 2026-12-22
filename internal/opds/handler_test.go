@@ -134,7 +134,7 @@ func TestCatalog(t *testing.T) {
 	}
 
 	root := decodeFeed(t, fx.get(t, "alice", "/opds"))
-	if len(root.Entries) != 5 {
+	if len(root.Entries) != 7 {
 		t.Errorf("root entries = %d", len(root.Entries))
 	}
 	if !strings.HasPrefix(fx.get(t, "alice", "/opds").Header.Get("Content-Type"), TypeNavigation) {
@@ -157,7 +157,7 @@ func TestCatalog(t *testing.T) {
 		t.Errorf("entry = %+v", e)
 	}
 
-	for _, p := range []string{"/opds/recent", "/opds/authors", "/opds/series", "/opds/tags", "/opds/opensearch.xml"} {
+	for _, p := range []string{"/opds/recent", "/opds/reading", "/opds/unread", "/opds/authors", "/opds/series", "/opds/tags", "/opds/opensearch.xml"} {
 		if res := fx.get(t, "alice", p); res.StatusCode != 200 {
 			t.Errorf("%s: %d", p, res.StatusCode)
 		}
@@ -322,6 +322,8 @@ func TestOPDSPSEAndFormatsPropagation(t *testing.T) {
 		`/opds/pse/jxl-webp/opensearch.xml"`,
 		`/opds/pse/jxl-webp/search?q={searchTerms}"`,
 		`/opds/pse/jxl-webp/recent"`,
+		`/opds/pse/jxl-webp/reading"`,
+		`/opds/pse/jxl-webp/unread"`,
 		`/opds/pse/jxl-webp/all"`,
 		`/opds/pse/jxl-webp/authors"`,
 		`/opds/pse/jxl-webp/series"`,
@@ -831,5 +833,104 @@ func TestOPDSPSEQuality(t *testing.T) {
 	raw := fx.get(t, "alice", "/opds/books/"+bookID+"/pages/0")
 	if raw.Header.Get("Content-Type") != "image/png" {
 		t.Errorf("uncompressed page ct = %q", raw.Header.Get("Content-Type"))
+	}
+}
+
+func TestReadingAndUnreadNavigation(t *testing.T) {
+	ctx := context.Background()
+	d, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	box, _ := crypto.New(bytes.Repeat([]byte{7}, 32))
+	lib, err := library.NewService(library.Options{Store: library.NewStore(d), Box: box, DataDir: t.TempDir(),
+		Dial: func(ctx context.Context, c smbfs.Config) (smbfs.FS, error) { return smbfs.LocalFS{Root: c.Host}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := auth.NewStore(d)
+	alice, _ := as.UpsertUser(ctx, "sub-alice", "", "", "alice")
+	alicePW, _ := as.CreateAppPassword(ctx, alice.ID, "")
+
+	dir := t.TempDir()
+	writeFixedEPUB(t, filepath.Join(dir, "manga1.epub"), "Manga 1")
+	writeFixedEPUB(t, filepath.Join(dir, "manga2.epub"), "Manga 2")
+	writeEPUB(t, filepath.Join(dir, "novel.epub"), "Novel", "Author")
+	id, _ := lib.CreateSource(ctx, &library.Source{UserID: alice.ID, Name: "s", Host: dir, Share: "s", SMBUser: "u", Enabled: true})
+	enc, _ := lib.SealPassword(id, "pw")
+	lib.SetSourcePassword(ctx, alice.ID, id, enc)
+	src, _ := lib.GetSource(ctx, alice.ID, id)
+	if _, err := lib.ScanSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	books, _, _ := lib.ListBooks(ctx, alice.ID, library.BookFilter{}, library.OrderTitle, 10, 0)
+	byTitle := map[string]string{}
+	for _, b := range books {
+		byTitle[b.Title] = b.ID
+	}
+	// added_at を固定して /opds/unread の並び順 (追加日時の新しい順) を検証できるようにする。
+	for title, ts := range map[string]int64{"Manga 1": 100, "Novel": 200, "Manga 2": 300} {
+		if _, err := d.ExecContext(ctx, `UPDATE books SET added_at = ? WHERE id = ?`, ts, byTitle[title]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mux := http.NewServeMux()
+	ba := &auth.BasicAuth{Store: as, Limiter: auth.NewRateLimiter(100, 0), Realm: "OPDS"}
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	(&Handler{Lib: lib, BaseURL: srv.URL, Title: "Test", Logger: slog.New(slog.DiscardHandler)}).Register(mux, ba.Wrap)
+	fx := &fixture{srv: srv, pw: map[string]string{"alice": alicePW}}
+
+	titles := func(path string) []string {
+		feed := decodeFeed(t, fx.get(t, "alice", path))
+		out := make([]string, len(feed.Entries))
+		for i, e := range feed.Entries {
+			out[i] = e.Title
+		}
+		return out
+	}
+
+	// 1. 初期状態: 全 3 冊が未読 (追加日時の新しい順)、読みかけは 0 冊。
+	if got := titles("/opds/unread"); !slices.Equal(got, []string{"Manga 2", "Novel", "Manga 1"}) {
+		t.Errorf("initial unread = %v, want [Manga 2 Novel Manga 1]", got)
+	}
+	if got := titles("/opds/reading"); len(got) != 0 {
+		t.Errorf("initial reading = %v, want empty", got)
+	}
+
+	// 2. Manga 1 の 1 ページ目 (page 0 / 全 2 ページ) を読む → 未読から外れ、読みかけに入る。
+	if res := fx.get(t, "alice", "/opds/books/"+byTitle["Manga 1"]+"/pages/0"); res.StatusCode != 200 {
+		t.Fatalf("read Manga 1 page 0: status %d", res.StatusCode)
+	}
+	if got := titles("/opds/unread"); !slices.Equal(got, []string{"Manga 2", "Novel"}) {
+		t.Errorf("after reading Manga 1 p0, unread = %v", got)
+	}
+	if got := titles("/opds/reading"); !slices.Equal(got, []string{"Manga 1"}) {
+		t.Errorf("after reading Manga 1 p0, reading = %v", got)
+	}
+
+	// 3. Manga 1 の最終ページ (page 1 / 全 2 ページ) を読む → 完読となり、読みかけからも外れる。
+	if res := fx.get(t, "alice", "/opds/books/"+byTitle["Manga 1"]+"/pages/1?pseFormats=jxl"); res.StatusCode != 200 {
+		t.Fatalf("read Manga 1 page 1: status %d", res.StatusCode)
+	}
+	if got := titles("/opds/unread"); !slices.Equal(got, []string{"Manga 2", "Novel"}) {
+		t.Errorf("after finishing Manga 1, unread = %v", got)
+	}
+	if got := titles("/opds/reading"); len(got) != 0 {
+		t.Errorf("after finishing Manga 1, reading = %v, want empty", got)
+	}
+
+	// 4. Manga 2 の 1 ページ目を読む → 読みかけに入り、未読は Novel のみ。
+	if res := fx.get(t, "alice", "/opds/books/"+byTitle["Manga 2"]+"/pages/0"); res.StatusCode != 200 {
+		t.Fatalf("read Manga 2 page 0: status %d", res.StatusCode)
+	}
+	if got := titles("/opds/unread"); !slices.Equal(got, []string{"Novel"}) {
+		t.Errorf("after reading Manga 2 p0, unread = %v", got)
+	}
+	if got := titles("/opds/reading"); !slices.Equal(got, []string{"Manga 2"}) {
+		t.Errorf("after reading Manga 2 p0, reading = %v", got)
 	}
 }

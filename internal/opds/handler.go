@@ -47,6 +47,8 @@ func (h *Handler) Register(mux *http.ServeMux, wrap func(http.Handler) http.Hand
 		"GET /opds":                               h.root,
 		"GET /opds/{$}":                           h.root,
 		"GET /opds/recent":                        h.recent,
+		"GET /opds/reading":                       h.reading,
+		"GET /opds/unread":                        h.unread,
 		"GET /opds/all":                           h.all,
 		"GET /opds/search":                        h.search,
 		"GET /opds/opensearch.xml":                h.openSearch,
@@ -300,6 +302,8 @@ func (h *Handler) root(w http.ResponseWriter, r *http.Request) {
 	}
 	f.Entries = []Entry{
 		nav("recent", "最近追加された本", "追加日時の新しい順", "/opds/recent", RelSortNew),
+		nav("reading", "読みかけの本", "最近読んだ順", "/opds/reading", "subsection"),
+		nav("unread", "未読の本", "追加日時の新しい順", "/opds/unread", "subsection"),
 		nav("all", "すべての本", "タイトル順", "/opds/all", "subsection"),
 		navNav("authors", "著者", "著者別", "/opds/authors"),
 		navNav("series", "シリーズ", "シリーズ別", "/opds/series"),
@@ -310,6 +314,14 @@ func (h *Handler) root(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) recent(w http.ResponseWriter, r *http.Request) {
 	h.bookList(w, r, "recent", "最近追加された本", library.BookFilter{}, library.OrderRecent)
+}
+
+func (h *Handler) reading(w http.ResponseWriter, r *http.Request) {
+	h.bookList(w, r, "reading", "読みかけの本", library.BookFilter{ReadStatus: library.ReadStatusReading}, library.OrderLastRead)
+}
+
+func (h *Handler) unread(w http.ResponseWriter, r *http.Request) {
+	h.bookList(w, r, "unread", "未読の本", library.BookFilter{ReadStatus: library.ReadStatusUnread}, library.OrderRecent)
 }
 
 func (h *Handler) all(w http.ResponseWriter, r *http.Request) {

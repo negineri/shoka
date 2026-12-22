@@ -996,3 +996,85 @@ func TestPageSourceResetCountsOnce(t *testing.T) {
 		t.Errorf("generation = %d", ps.generation())
 	}
 }
+
+func TestListBooksReadStatus(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	src1 := e.addSource(t, 1, t.TempDir())
+	src2 := e.addSource(t, 2, t.TempDir())
+
+	upsert := func(id string, uid, sid int64, title string, pageCount int) {
+		t.Helper()
+		if err := e.svc.UpsertBook(ctx, &BookRecord{
+			ID: id, UserID: uid, SourceID: sid, RelPath: id + ".epub",
+			MIME: meta.MIMEEPUB, Size: 100, MTime: 1, PageCount: pageCount,
+			Meta: meta.Metadata{Title: title},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	upsert("unread-old", 1, src1.ID, "Unread Old", 10)
+	upsert("unread-new", 1, src1.ID, "Unread New", 10)
+	upsert("unread-reflow", 1, src1.ID, "Unread Reflow", 0)
+	upsert("reading-old", 1, src1.ID, "Reading Old", 10)
+	upsert("reading-new", 1, src1.ID, "Reading New", 10)
+	upsert("finished", 1, src1.ID, "Finished", 10)
+	upsert("other-user", 2, src2.ID, "Other User", 10)
+
+	// added_at を明示して並び順を固定する。
+	for id, ts := range map[string]int64{
+		"unread-old":    100,
+		"unread-reflow": 200,
+		"unread-new":    300,
+	} {
+		if _, err := e.db.ExecContext(ctx, `UPDATE books SET added_at = ? WHERE id = ?`, ts, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 読書進捗を設定する。
+	for _, u := range []struct {
+		id     string
+		page   int
+		readAt int64
+	}{
+		{"reading-old", 3, 1000},
+		{"reading-new", 1, 2000},
+		{"finished", 10, 3000},
+		{"other-user", 2, 4000},
+	} {
+		if _, err := e.db.ExecContext(ctx, `UPDATE books SET last_read_page = ?, last_read_at = ? WHERE id = ?`, u.page, u.readAt, u.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 未読 (追加日時の新しい順): last_read_page = 0 のみ (リフロー本も含む)。
+	unread, total, err := e.svc.ListBooks(ctx, 1, BookFilter{ReadStatus: ReadStatusUnread}, OrderRecent, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 3 || len(unread) != 3 {
+		t.Fatalf("unread total=%d len=%d", total, len(unread))
+	}
+	wantUnread := []string{"unread-new", "unread-reflow", "unread-old"}
+	for i, w := range wantUnread {
+		if unread[i].ID != w {
+			t.Errorf("unread[%d] = %q, want %q", i, unread[i].ID, w)
+		}
+	}
+
+	// 読みかけ (最近読んだ順): 0 < last_read_page < page_count のみ。完読・未読・他ユーザーは除外。
+	reading, total, err := e.svc.ListBooks(ctx, 1, BookFilter{ReadStatus: ReadStatusReading}, OrderLastRead, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || len(reading) != 2 {
+		t.Fatalf("reading total=%d len=%d", total, len(reading))
+	}
+	wantReading := []string{"reading-new", "reading-old"}
+	for i, w := range wantReading {
+		if reading[i].ID != w {
+			t.Errorf("reading[%d] = %q, want %q", i, reading[i].ID, w)
+		}
+	}
+}
