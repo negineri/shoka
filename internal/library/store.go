@@ -358,14 +358,26 @@ const (
 	OrderTitle Order = iota
 	OrderRecent
 	OrderSeries
+	OrderLastRead
+)
+
+// ReadStatus は読書状態による絞り込み条件。
+type ReadStatus int
+
+// Read statuses.
+const (
+	ReadStatusAll ReadStatus = iota
+	ReadStatusUnread
+	ReadStatusReading
 )
 
 // BookFilter は書籍一覧の絞り込み条件。0 / 空文字は条件なし。
 type BookFilter struct {
-	AuthorID int64
-	SeriesID int64
-	TagID    int64
-	Query    string
+	AuthorID   int64
+	SeriesID   int64
+	TagID      int64
+	Query      string
+	ReadStatus ReadStatus
 }
 
 const bookCols = `b.id, b.source_id, b.rel_path, b.mime, b.size, b.mtime, b.title, b.language, b.publisher,
@@ -450,6 +462,12 @@ func (st *Store) ListBooks(ctx context.Context, userID int64, f BookFilter, orde
 		where = append(where, "b.id IN (SELECT book_id FROM book_tags WHERE tag_id = ?)")
 		args = append(args, f.TagID)
 	}
+	switch f.ReadStatus {
+	case ReadStatusUnread:
+		where = append(where, "b.last_read_page = 0")
+	case ReadStatusReading:
+		where = append(where, "b.last_read_page > 0 AND b.last_read_page < COALESCE(b.page_count, 0)")
+	}
 	// 各語はタイトル・シリーズ・著者名 (読み含む)・著者以外の作成者・タグ・出版社のいずれかに含まれればよい。
 	// 「村上 春樹」と「村上春樹」のような表記揺れを吸収するため、保存値の空白を除いて照合する
 	// (保存時に空白は半角 1 文字へ正規化済み、検索語は strings.Fields で空白を含まない)。
@@ -474,6 +492,8 @@ func (st *Store) ListBooks(ctx context.Context, userID int64, f BookFilter, orde
 		orderBy = "b.added_at DESC, b.sort_title"
 	case OrderSeries:
 		orderBy = "b.series_index IS NULL, b.series_index, b.sort_title"
+	case OrderLastRead:
+		orderBy = "b.last_read_at DESC, b.sort_title"
 	default:
 		orderBy = "b.sort_title, b.id"
 	}
