@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/negineri/shoka/compare/v0.11.0...v0.12.0) (2026-12-22)
+
+
+### Features
+
+* **opds:** add unread and reading books navigation ([#48](https://github.com/negineri/shoka/issues/48)) ([61f816b](https://github.com/negineri/shoka/commit/61f816b1ef6ce054b45a9a020817e588e90b5b28))
+
 ## [0.11.0](https://github.com/negineri/shoka/compare/v0.10.0...v0.11.0) (2026-12-17)
 
 
