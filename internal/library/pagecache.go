@@ -2,36 +2,18 @@ package library
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
-	"time"
 
-	"github.com/google/uuid"
 	"github.com/negineri/shoka/internal/meta"
 )
 
-// pageCacheExts はキャッシュファイルの拡張子と Content-Type の対応。ヒット判定はこの順に探す。
-var pageCacheExts = []struct{ ext, mime string }{
-	{".jpg", "image/jpeg"},
-	{".webp", "image/webp"},
-	{".png", "image/png"},
-	{".gif", "image/gif"},
-}
-
-func pageCacheExt(mime string) (string, bool) {
-	for _, e := range pageCacheExts {
-		if e.mime == mime {
-			return e.ext, true
-		}
-	}
-	return "", false
-}
+// pageCacheMIMEs はキャッシュする画像形式。ヒット判定はこの順に探す。
+var pageCacheMIMEs = []string{meta.MIMEJPEG, meta.MIMEWebP, meta.MIMEPNG, meta.MIMEGIF}
 
 // pageCacheKey は圧縮済みページ 1 枚のキャッシュ上の位置 (拡張子なし)。
 type pageCacheKey struct {
@@ -39,64 +21,59 @@ type pageCacheKey struct {
 	stem string // 圧縮設定とページ番号
 }
 
+func (k pageCacheKey) id() string { return filepath.Join(k.dir, k.stem) }
+
+// path は形式 mime で保存するときのファイルパスを返す。
+func (k pageCacheKey) path(mime string) string { return k.id() + meta.ImageExt(mime, "") }
+
 type cachedPage struct {
 	data        []byte
 	contentType string
-}
-
-type inflightPage struct {
-	done chan struct{}
-	page *cachedPage
-	err  error
 }
 
 // pageCache は圧縮済みページ画像のディスクキャッシュ。合計サイズが上限を超えると古いものから削除する。
 type pageCache struct {
 	dir      string
 	maxBytes int64 // 0 以下なら無効
+	flights  flightGroup[*cachedPage]
 
-	mu       sync.Mutex
-	total    int64
-	inflight map[string]*inflightPage
+	mu    sync.Mutex // total と、ヒット時の最終利用日時の更新・退避を排他する
+	total int64
 }
 
 func newPageCache(dir string, maxBytes int64) (*pageCache, error) {
-	c := &pageCache{dir: dir, maxBytes: maxBytes, inflight: map[string]*inflightPage{}}
+	c := &pageCache{dir: dir, maxBytes: maxBytes}
 	if maxBytes <= 0 {
 		return c, nil
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	for _, f := range c.files() {
-		c.total += f.size
-	}
+	c.total = totalSize(listCacheFiles(dir))
 	return c, nil
 }
 
 func (c *pageCache) enabled() bool { return c != nil && c.maxBytes > 0 }
 
-// key は書籍の版 (mtime / size)・圧縮設定・ページ番号からキャッシュキーを作る。
-// 書籍が更新されるとディレクトリ名が変わるため古いキャッシュは参照されなくなる。
+// key は書籍の版・圧縮設定・ページ番号からキャッシュキーを作る。
 func (c *pageCache) key(b *Book, enc meta.PageEncoding, pageNum int) (pageCacheKey, error) {
-	if _, err := uuid.Parse(b.ID); err != nil {
-		return pageCacheKey{}, ErrNotFound
+	rev, err := bookRevision(b)
+	if err != nil {
+		return pageCacheKey{}, err
 	}
 	format := strings.TrimPrefix(enc.ContentType(), "image/")
 	return pageCacheKey{
-		dir:  filepath.Join(c.dir, fmt.Sprintf("%s-%d-%d", b.ID, b.MTime.Unix(), b.Size)),
+		dir:  filepath.Join(c.dir, rev),
 		stem: fmt.Sprintf("%s-%d-q%d-p%d", format, enc.MaxLongSide, enc.Quality, pageNum),
 	}, nil
 }
 
-func (k pageCacheKey) id() string { return filepath.Join(k.dir, k.stem) }
-
 // lookup はキャッシュ済みファイルのパスと Content-Type を返す。
 func (c *pageCache) lookup(k pageCacheKey) (string, string, bool) {
-	for _, e := range pageCacheExts {
-		p := filepath.Join(k.dir, k.stem+e.ext)
+	for _, mime := range pageCacheMIMEs {
+		p := k.path(mime)
 		if _, err := os.Stat(p); err == nil {
-			return p, e.mime, true
+			return p, mime, true
 		}
 	}
 	return "", "", false
@@ -117,121 +94,64 @@ func (c *pageCache) Get(ctx context.Context, k pageCacheKey, produce func() (*ca
 	if !c.enabled() {
 		return produce()
 	}
-	id := k.id()
-	c.mu.Lock()
-	if p, ct, ok := c.lookup(k); ok {
-		now := time.Now()
-		_ = os.Chtimes(p, now, now)
-		c.mu.Unlock()
-		data, err := os.ReadFile(p) //nolint:gosec // パスは UUID とページ番号から組み立てる
+	load := func() (*cachedPage, bool) { return c.load(k) }
+	// 通常のヒットは flights のロックを取らずに返し、別ページの読み込みを待たせない。
+	if page, ok := load(); ok {
+		return page, nil
+	}
+	return c.flights.do(ctx, k.id(), load, func() (*cachedPage, error) {
+		page, err := produce()
 		if err == nil {
-			return &cachedPage{data: data, contentType: ct}, nil
+			c.save(k, page)
 		}
-		// 読み込み中に退避された場合などは作り直す。
-		c.mu.Lock()
-	}
-	if f, ok := c.inflight[id]; ok {
-		c.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.page, f.err
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	f := &inflightPage{done: make(chan struct{})}
-	c.inflight[id] = f
-	c.mu.Unlock()
-
-	page, err := produce()
-	var size int64
-	var saved string
-	if err == nil {
-		saved, size = c.save(k, page)
-	}
-
-	c.mu.Lock()
-	f.page, f.err = page, err
-	close(f.done)
-	delete(c.inflight, id)
-	if size > 0 {
-		c.total += size
-		if c.total > c.maxBytes {
-			c.evictLocked(saved)
-		}
-	}
-	c.mu.Unlock()
-	return page, err
+		return page, err
+	})
 }
 
-// save はページを書き込み、保存先と書き込んだバイト数を返す。失敗しても配信は続けるため 0 を返すだけ。
-func (c *pageCache) save(k pageCacheKey, page *cachedPage) (string, int64) {
-	ext, ok := pageCacheExt(page.contentType)
-	if !ok || int64(len(page.data)) > c.maxBytes {
-		return "", 0
+// load はキャッシュ済みのページを読み込む。読み込み中に退避された場合などは未キャッシュとして扱う。
+func (c *pageCache) load(k pageCacheKey) (*cachedPage, bool) {
+	c.mu.Lock()
+	p, mime, ok := c.lookup(k)
+	if ok {
+		touch(p)
+	}
+	c.mu.Unlock()
+	if !ok {
+		return nil, false
+	}
+	data, err := os.ReadFile(p) //nolint:gosec // パスは UUID とページ番号から組み立てる
+	if err != nil {
+		return nil, false
+	}
+	return &cachedPage{data: data, contentType: mime}, true
+}
+
+// save はページを書き込み、上限を超えたら古いものを退避する。失敗しても配信は続けるためエラーは返さない。
+func (c *pageCache) save(k pageCacheKey, page *cachedPage) {
+	size := int64(len(page.data))
+	if !slices.Contains(pageCacheMIMEs, page.contentType) || size > c.maxBytes {
+		return
 	}
 	if err := os.MkdirAll(k.dir, 0o700); err != nil {
-		return "", 0
+		return
 	}
-	p := filepath.Join(k.dir, k.stem+ext)
+	p := k.path(page.contentType)
 	if err := writeAtomic(p, page.data); err != nil {
-		return "", 0
+		return
 	}
-	return p, int64(len(page.data))
-}
-
-type pageCacheFile struct {
-	path  string
-	size  int64
-	mtime time.Time
-}
-
-func (c *pageCache) files() []pageCacheFile {
-	var out []pageCacheFile
-	_ = filepath.WalkDir(c.dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			return err
-		}
-		if d.IsDir() || strings.HasPrefix(d.Name(), ".") {
-			return nil
-		}
-		fi, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		out = append(out, pageCacheFile{path: p, size: fi.Size(), mtime: fi.ModTime()})
-		return nil
-	})
-	return out
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.total += size
+	if c.total > c.maxBytes {
+		c.evictLocked(p)
+	}
 }
 
 // evictLocked は最終利用の古い順に削除し、合計を上限の 9 割以下にする。
 func (c *pageCache) evictLocked(keepPath string) {
-	files := c.files()
-	var total int64
-	for _, f := range files {
-		total += f.size
-	}
-	target := c.maxBytes / 10 * 9
-	sort.Slice(files, func(i, j int) bool { return files[i].mtime.Before(files[j].mtime) })
-	dirs := map[string]bool{}
-	for _, f := range files {
-		if total <= target {
-			break
-		}
-		if f.path == keepPath {
-			continue
-		}
-		if os.Remove(f.path) == nil {
-			total -= f.size
-			dirs[filepath.Dir(f.path)] = true
-		}
-	}
-	for d := range dirs {
-		_ = os.Remove(d) // 空になったディレクトリだけ消える
+	total, removed := evictOldest(listCacheFiles(c.dir), c.maxBytes/10*9, keepPath)
+	for _, p := range removed {
+		_ = os.Remove(filepath.Dir(p)) // 空になったディレクトリだけ消える
 	}
 	c.total = total
 }
@@ -241,29 +161,9 @@ func (c *pageCache) RemoveBook(bookID string) {
 	if !c.enabled() {
 		return
 	}
-	if _, err := uuid.Parse(bookID); err != nil {
-		return
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	entries, err := os.ReadDir(c.dir)
-	if err != nil {
-		return
-	}
-	prefix := bookID + "-"
-	removed := false
-	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
-			if os.RemoveAll(filepath.Join(c.dir, e.Name())) == nil {
-				removed = true
-			}
-		}
-	}
-	if removed {
-		var total int64
-		for _, f := range c.files() {
-			total += f.size
-		}
-		c.total = total
+	if removeRevisions(c.dir, bookID) {
+		c.total = totalSize(listCacheFiles(c.dir))
 	}
 }

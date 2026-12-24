@@ -59,77 +59,41 @@ func load(getenv func(string) string) (*Config, error) {
 		LogLevel:         withDefault(getenv("LOG_LEVEL"), "info"),
 	}
 	var errs []error
-
-	base := getenv("BASE_URL")
-	if base == "" {
-		errs = append(errs, errors.New("BASE_URL is required"))
-	} else {
-		u, err := url.Parse(strings.TrimRight(base, "/"))
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			errs = append(errs, fmt.Errorf("BASE_URL is invalid: %q", base))
-		} else {
-			c.BaseURL = u
+	check := func(name string, err error) {
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
 	}
+	var err error
 
-	key := getenv("SECRET_KEY")
-	if key == "" {
-		errs = append(errs, errors.New("SECRET_KEY is required (32 bytes, base64)"))
-	} else {
-		b, err := base64.StdEncoding.DecodeString(key)
-		if err != nil || len(b) != 32 {
-			errs = append(errs, errors.New("SECRET_KEY must be 32 bytes encoded in base64 (e.g. `openssl rand -base64 32`)"))
-		} else {
-			c.SecretKey = b
-		}
-	}
-
+	c.BaseURL, err = parseBaseURL(getenv("BASE_URL"))
+	check("BASE_URL", err)
+	c.SecretKey, err = parseSecretKey(getenv("SECRET_KEY"))
+	check("SECRET_KEY", err)
 	if c.OIDCIssuer == "" || c.OIDCClientID == "" {
 		errs = append(errs, errors.New("OIDC_ISSUER and OIDC_CLIENT_ID are required"))
 	}
 	if len(c.AllowedEmails) == 0 && len(c.AllowedGroups) == 0 {
 		errs = append(errs, errors.New("at least one of ALLOWED_EMAILS or ALLOWED_GROUPS is required"))
 	}
-
-	var err error
-	if c.ScanInterval, err = parseDuration(getenv("SCAN_INTERVAL"), time.Hour); err != nil {
-		errs = append(errs, fmt.Errorf("SCAN_INTERVAL: %w", err))
-	}
-	if c.SessionTTL, err = parseDuration(getenv("SESSION_TTL"), 7*24*time.Hour); err != nil {
-		errs = append(errs, fmt.Errorf("SESSION_TTL: %w", err))
-	}
-	c.ScanWorkers = 4
-	if v := getenv("SCAN_WORKERS"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			errs = append(errs, fmt.Errorf("SCAN_WORKERS must be a positive integer: %q", v))
-		} else {
-			c.ScanWorkers = n
-		}
-	}
-	if c.PageCacheMaxMB, err = parseNonNegative(getenv("PAGE_CACHE_MAX_MB"), 1024); err != nil {
-		errs = append(errs, fmt.Errorf("PAGE_CACHE_MAX_MB: %w", err))
-	}
-	if c.PagePrefetch, err = parseNonNegative(getenv("PAGE_PREFETCH"), 10); err != nil {
-		errs = append(errs, fmt.Errorf("PAGE_PREFETCH: %w", err))
-	}
-	if c.PagePrefetchParallel, err = parseNonNegative(getenv("PAGE_PREFETCH_PARALLEL"), 0); err != nil {
-		errs = append(errs, fmt.Errorf("PAGE_PREFETCH_PARALLEL: %w", err))
-	}
-	for _, o := range splitList(getenv("CORS_ALLOWED_ORIGINS")) {
-		n, err := normalizeOrigin(o)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("CORS_ALLOWED_ORIGINS: %w", err))
-			continue
-		}
-		c.CORSAllowedOrigins = append(c.CORSAllowedOrigins, n)
-	}
-	if v := getenv("TRUST_PROXY_HEADERS"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("TRUST_PROXY_HEADERS must be a boolean: %q", v))
-		}
-		c.TrustProxyHeaders = b
+	c.ScanInterval, err = parseDuration(getenv("SCAN_INTERVAL"), time.Hour)
+	check("SCAN_INTERVAL", err)
+	c.SessionTTL, err = parseDuration(getenv("SESSION_TTL"), 7*24*time.Hour)
+	check("SESSION_TTL", err)
+	c.ScanWorkers, err = parseInt(getenv("SCAN_WORKERS"), 4, 1)
+	check("SCAN_WORKERS", err)
+	c.PageCacheMaxMB, err = parseInt(getenv("PAGE_CACHE_MAX_MB"), 1024, 0)
+	check("PAGE_CACHE_MAX_MB", err)
+	c.PagePrefetch, err = parseInt(getenv("PAGE_PREFETCH"), 10, 0)
+	check("PAGE_PREFETCH", err)
+	c.PagePrefetchParallel, err = parseInt(getenv("PAGE_PREFETCH_PARALLEL"), 0, 0)
+	check("PAGE_PREFETCH_PARALLEL", err)
+	c.TrustProxyHeaders, err = parseBool(getenv("TRUST_PROXY_HEADERS"))
+	check("TRUST_PROXY_HEADERS", err)
+	for _, v := range splitList(getenv("CORS_ALLOWED_ORIGINS")) {
+		origin, err := normalizeOrigin(v)
+		check("CORS_ALLOWED_ORIGINS", err)
+		c.CORSAllowedOrigins = append(c.CORSAllowedOrigins, origin)
 	}
 
 	if err := errors.Join(errs...); err != nil {
@@ -146,16 +110,51 @@ func (c *Config) URL(path string) string {
 	return c.BaseURL.String() + path
 }
 
-// parseNonNegative は 0 以上の整数を読む。空なら def。
-func parseNonNegative(v string, def int) (int, error) {
+// parseBaseURL は外部から見た URL を検証し、末尾のスラッシュを除いて返す。
+func parseBaseURL(v string) (*url.URL, error) {
+	if v == "" {
+		return nil, errors.New("required")
+	}
+	u, err := url.Parse(strings.TrimRight(v, "/"))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("invalid URL: %q", v)
+	}
+	return u, nil
+}
+
+func parseSecretKey(v string) ([]byte, error) {
+	if v == "" {
+		return nil, errors.New("required (32 bytes, base64)")
+	}
+	b, err := base64.StdEncoding.DecodeString(v)
+	if err != nil || len(b) != 32 {
+		return nil, errors.New("must be 32 bytes encoded in base64 (e.g. `openssl rand -base64 32`)")
+	}
+	return b, nil
+}
+
+// parseInt は minimum 以上の整数を読む。空なら def。
+func parseInt(v string, def, minimum int) (int, error) {
 	if v == "" {
 		return def, nil
 	}
 	n, err := strconv.Atoi(v)
-	if err != nil || n < 0 {
-		return 0, fmt.Errorf("must be a non-negative integer: %q", v)
+	if err != nil || n < minimum {
+		return 0, fmt.Errorf("must be an integer of %d or more: %q", minimum, v)
 	}
 	return n, nil
+}
+
+// parseBool は真偽値を読む。空なら false。
+func parseBool(v string) (bool, error) {
+	if v == "" {
+		return false, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("must be a boolean: %q", v)
+	}
+	return b, nil
 }
 
 // normalizeOrigin は "https://reader.example.com" 形式のオリジンを検証し、ブラウザが送る Origin ヘッダーと

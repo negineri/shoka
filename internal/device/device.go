@@ -148,12 +148,16 @@ func SanitizeClientName(s string) string {
 	return string(name)
 }
 
+func (s *Store) removeLocked(h [32]byte, g *grant) {
+	delete(s.byDevice, h)
+	delete(s.byUser, g.userCode)
+}
+
 func (s *Store) purgeLocked() {
 	now := s.now()
 	for h, g := range s.byDevice {
 		if now.After(g.expires) {
-			delete(s.byDevice, h)
-			delete(s.byUser, g.userCode)
+			s.removeLocked(h, g)
 		}
 	}
 }
@@ -262,23 +266,20 @@ func (s *Store) Poll(deviceCode string) (*Credentials, error) {
 	now := s.now()
 	if g == nil || now.After(g.expires) {
 		if g != nil {
-			delete(s.byDevice, h)
-			delete(s.byUser, g.userCode)
+			s.removeLocked(h, g)
 		}
 		return nil, ErrExpired
 	}
 	switch g.status {
 	case statusDenied:
-		delete(s.byDevice, h)
-		delete(s.byUser, g.userCode)
+		s.removeLocked(h, g)
 		return nil, ErrDenied
 	case statusApproved:
 		if g.password == "" {
 			// 発行処理の途中
 			return nil, ErrPending
 		}
-		delete(s.byDevice, h)
-		delete(s.byUser, g.userCode)
+		s.removeLocked(h, g)
 		return &Credentials{Username: g.username, Password: g.password}, nil
 	}
 	if !g.lastPoll.IsZero() && now.Sub(g.lastPoll) < s.Interval {

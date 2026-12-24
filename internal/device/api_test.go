@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/negineri/shoka/internal/auth"
-	"github.com/negineri/shoka/internal/opds"
+	"github.com/negineri/shoka/internal/cors"
 )
 
 func newAPI(t *testing.T) (*httptest.Server, *Store) {
@@ -98,7 +98,7 @@ func TestAPICORS(t *testing.T) {
 	s := NewStore()
 	mux := http.NewServeMux()
 	(&API{Store: s, BaseURL: "https://shoka.example.com", Limiter: auth.NewRateLimiter(10, time.Minute),
-		Logger: slog.New(slog.DiscardHandler), CORS: &opds.CORS{Origins: []string{"https://reader.example.com"}}}).Register(mux)
+		Logger: slog.New(slog.DiscardHandler), CORS: &cors.Policy{Origins: []string{"https://reader.example.com"}}}).Register(mux)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 

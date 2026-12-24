@@ -3,20 +3,12 @@ package library
 import (
 	"context"
 	"fmt"
-	"io"
-	"os"
 	"path"
-	"path/filepath"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/negineri/shoka/internal/meta"
 )
-
-const defaultPDFCacheMaxBytes = 512 << 20 // 512 MiB
 
 // pageGenerateTimeout はリクエスト起点で圧縮ページを生成するときの上限時間。
 const pageGenerateTimeout = 2 * time.Minute
@@ -52,152 +44,77 @@ func (s *Service) GetPage(ctx context.Context, userID int64, b *Book, pageNum in
 		defer src.close()
 		return s.getCompressedPage(ctx, src, pageNum, opts.Encoding)
 	}
+	entry, err := s.pageEntry(ctx, userID, b, pageNum)
+	if err != nil {
+		return nil, err
+	}
+	src := s.newPageSource(ctx, userID, b)
+	defer src.close()
+	page, err := renderPage(ctx, src, entry, pageNum, opts.Passthrough)
+	if err != nil {
+		return nil, err
+	}
+	return newPageData(page, entry, pageNum), nil
+}
+
+// pageEntry はページに対応する EPUB エントリを返す。PDF はエントリを持たないためゼロ値を返す。
+func (s *Service) pageEntry(ctx context.Context, userID int64, b *Book, pageNum int) (meta.Page, error) {
 	switch b.MIME {
 	case meta.MIMEEPUB:
-		page, err := s.GetBookPage(ctx, userID, b.ID, pageNum)
-		if err != nil {
-			return nil, err
-		}
-		f, err := s.OpenBook(ctx, userID, b)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		raw, err := meta.ExtractEPUBPage(f, b.Size, page.EntryPath)
-		if err != nil {
-			return nil, err
-		}
-		mime := meta.DetectImageMIME(raw, page.MediaType)
-		if meta.IsUniversalImageMIME(mime) || opts.Passthrough[mime] {
-			return &PageData{
-				Data:        raw,
-				ContentType: mime,
-				Filename:    pageFilename(page.EntryPath, mime, pageNum),
-			}, nil
-		}
-		jpg, err := meta.ConvertPageToJPEG(ctx, raw, mime)
-		if err != nil {
-			return nil, err
-		}
-		return &PageData{
-			Data:        jpg,
-			ContentType: "image/jpeg",
-			Filename:    pageFilename(page.EntryPath, "image/jpeg", pageNum),
-		}, nil
-
+		return s.GetBookPage(ctx, userID, b.ID, pageNum)
 	case meta.MIMEPDF:
-		localPath, err := s.pdfCache.Get(ctx, b, func() (*BookFile, error) {
-			return s.OpenBook(ctx, userID, b)
-		})
-		if err != nil {
-			return nil, err
-		}
-		jpg, ct, err := meta.RenderPDFPage(ctx, localPath, pageNum+1, meta.PageEncoding{})
-		if err != nil {
-			return nil, err
-		}
-		return &PageData{
-			Data:        jpg,
-			ContentType: ct,
-			Filename:    pageFilename("", ct, pageNum),
-		}, nil
+		return meta.Page{}, nil
 	}
-	return nil, ErrNotFound
+	return meta.Page{}, ErrNotFound
 }
 
-// pageSource は 1 冊の書籍からページを続けて取り出すためのハンドル。
-// EPUB は最初に必要になった時点で SMB 接続を開き、zip の中央ディレクトリを 1 回だけ読む。
-// 先読みでは複数のワーカーから同時に使う (ReadAt はオフセットを持たないため並行に読める)。
-type pageSource struct {
-	s      *Service
-	ctx    context.Context
-	userID int64
-	b      *Book
-
-	mu      sync.Mutex
-	gen     int // reset のたびに増える世代。どの接続で失敗したかの判定に使う
-	file    *BookFile
-	entries *meta.EPUBEntries
-}
-
-func (s *Service) newPageSource(ctx context.Context, userID int64, b *Book) *pageSource {
-	return &pageSource{s: s, ctx: ctx, userID: userID, b: b}
-}
-
-func (ps *pageSource) epub() (*meta.EPUBEntries, error) {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	if ps.entries != nil {
-		return ps.entries, nil
+func newPageData(page *cachedPage, entry meta.Page, pageNum int) *PageData {
+	return &PageData{
+		Data:        page.data,
+		ContentType: page.contentType,
+		Filename:    pageFilename(entry.EntryPath, page.contentType, pageNum),
 	}
-	f, err := ps.s.OpenBook(ps.ctx, ps.userID, ps.b)
+}
+
+// renderPage はページを縮小せずに取り出す。汎用形式と passthrough の形式以外は JPEG に変換する。
+func renderPage(ctx context.Context, src *pageSource, entry meta.Page, pageNum int, passthrough map[string]bool) (*cachedPage, error) {
+	if src.b.MIME == meta.MIMEPDF {
+		return renderPDFPage(ctx, src, pageNum, meta.PageEncoding{})
+	}
+	raw, mime, err := src.image(entry)
 	if err != nil {
 		return nil, err
 	}
-	entries, err := meta.OpenEPUBEntries(f, ps.b.Size)
+	if meta.IsUniversalImageMIME(mime) || passthrough[mime] {
+		return &cachedPage{data: raw, contentType: mime}, nil
+	}
+	jpg, err := meta.ConvertPageToJPEG(ctx, raw, mime)
 	if err != nil {
-		f.Close()
 		return nil, err
 	}
-	ps.file, ps.entries = f, entries
-	return entries, nil
+	return &cachedPage{data: jpg, contentType: meta.MIMEJPEG}, nil
 }
 
-func (ps *pageSource) pdf() (string, error) {
-	return ps.s.pdfCache.Get(ps.ctx, ps.b, func() (*BookFile, error) {
-		return ps.s.OpenBook(ps.ctx, ps.userID, ps.b)
-	})
-}
-
-// generation は現在の接続の世代を返す。
-func (ps *pageSource) generation() int {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	return ps.gen
-}
-
-// reset は世代 gen の接続を捨て、次の読み出しで接続し直すようにする。
-// 他のワーカーが既に reset 済みなら何もせず false を返す (1 回の切断を重複して数えないため)。
-func (ps *pageSource) reset(gen int) bool {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	if ps.gen != gen {
-		return false
+func renderPDFPage(ctx context.Context, src *pageSource, pageNum int, enc meta.PageEncoding) (*cachedPage, error) {
+	localPath, err := src.pdf()
+	if err != nil {
+		return nil, err
 	}
-	ps.closeLocked()
-	ps.gen++
-	return true
-}
-
-func (ps *pageSource) close() {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	ps.closeLocked()
-}
-
-func (ps *pageSource) closeLocked() {
-	if ps.file != nil {
-		ps.file.Close()
-		ps.file, ps.entries = nil, nil
+	data, ct, err := meta.RenderPDFPage(ctx, localPath, pageNum+1, enc)
+	if err != nil {
+		return nil, err
 	}
+	return &cachedPage{data: data, contentType: ct}, nil
 }
 
 // getCompressedPage は圧縮済みページをキャッシュから返す。未キャッシュなら生成して保存する。
 // ctx は DB 参照と生成待ちに、src.ctx は生成処理そのものに使う。
 func (s *Service) getCompressedPage(ctx context.Context, src *pageSource, pageNum int, enc meta.PageEncoding) (*PageData, error) {
-	b := src.b
-	var entry meta.Page
-	switch b.MIME {
-	case meta.MIMEEPUB:
-		var err error
-		if entry, err = s.GetBookPage(ctx, src.userID, b.ID, pageNum); err != nil {
-			return nil, err
-		}
-	case meta.MIMEPDF:
-	default:
-		return nil, ErrNotFound
+	entry, err := s.pageEntry(ctx, src.userID, src.b, pageNum)
+	if err != nil {
+		return nil, err
 	}
-	key, err := s.pageCache.key(b, enc, pageNum)
+	key, err := s.pageCache.key(src.b, enc, pageNum)
 	if err != nil {
 		return nil, err
 	}
@@ -207,11 +124,7 @@ func (s *Service) getCompressedPage(ctx context.Context, src *pageSource, pageNu
 	if err != nil {
 		return nil, err
 	}
-	return &PageData{
-		Data:        page.data,
-		ContentType: page.contentType,
-		Filename:    pageFilename(entry.EntryPath, page.contentType, pageNum),
-	}, nil
+	return newPageData(page, entry, pageNum), nil
 }
 
 // renderCompressedPageFn はテストで生成処理を差し替えるためのフック。
@@ -219,25 +132,12 @@ var renderCompressedPageFn = renderCompressedPage
 
 func renderCompressedPage(ctx context.Context, src *pageSource, entry meta.Page, pageNum int, enc meta.PageEncoding) (*cachedPage, error) {
 	if src.b.MIME == meta.MIMEPDF {
-		localPath, err := src.pdf()
-		if err != nil {
-			return nil, err
-		}
-		data, ct, err := meta.RenderPDFPage(ctx, localPath, pageNum+1, enc)
-		if err != nil {
-			return nil, err
-		}
-		return &cachedPage{data: data, contentType: ct}, nil
+		return renderPDFPage(ctx, src, pageNum, enc)
 	}
-	entries, err := src.epub()
+	raw, mime, err := src.image(entry)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := entries.Read(entry.EntryPath)
-	if err != nil {
-		return nil, err
-	}
-	mime := meta.DetectImageMIME(raw, entry.MediaType)
 	data, ct, err := meta.CompressPage(ctx, raw, mime, enc)
 	if err != nil {
 		return nil, err
@@ -263,209 +163,5 @@ func pageFilename(entryPath, contentType string, pageNum int) string {
 	if stem == "" {
 		stem = fmt.Sprintf("page-%d", pageNum+1)
 	}
-	return stem + resolveImageExt(contentType, ext)
-}
-
-func resolveImageExt(contentType, origExt string) string {
-	lower := strings.ToLower(origExt)
-	switch contentType {
-	case "image/jpeg":
-		if lower == ".jpg" || lower == ".jpeg" {
-			return origExt
-		}
-		return ".jpg"
-	case "image/png":
-		if lower == ".png" {
-			return origExt
-		}
-		return ".png"
-	case "image/gif":
-		if lower == ".gif" {
-			return origExt
-		}
-		return ".gif"
-	case "image/webp":
-		if lower == ".webp" {
-			return origExt
-		}
-		return ".webp"
-	case "image/jxl":
-		if lower == ".jxl" {
-			return origExt
-		}
-		return ".jxl"
-	case "image/avif":
-		if lower == ".avif" {
-			return origExt
-		}
-		return ".avif"
-	default:
-		return origExt
-	}
-}
-
-type inflightDownload struct {
-	done chan struct{}
-	path string
-	err  error
-}
-
-type pdfCache struct {
-	dir      string
-	maxBytes int64
-
-	mu       sync.Mutex
-	inflight map[string]*inflightDownload
-}
-
-func newPDFCache(dir string, maxBytes int64) (*pdfCache, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	if maxBytes <= 0 {
-		maxBytes = defaultPDFCacheMaxBytes
-	}
-	return &pdfCache{
-		dir:      dir,
-		maxBytes: maxBytes,
-		inflight: map[string]*inflightDownload{},
-	}, nil
-}
-
-func (c *pdfCache) cacheKey(b *Book) (string, error) {
-	if _, err := uuid.Parse(b.ID); err != nil {
-		return "", ErrNotFound
-	}
-	return fmt.Sprintf("%s-%d-%d.pdf", b.ID, b.MTime.Unix(), b.Size), nil
-}
-
-// Get はキャッシュ済みの PDF パスを返す。未キャッシュなら fetch で取得して保存する。
-// 同一キーの同時リクエストは 1 回のダウンロードを共有する。
-func (c *pdfCache) Get(ctx context.Context, b *Book, fetch func() (*BookFile, error)) (string, error) {
-	key, err := c.cacheKey(b)
-	if err != nil {
-		return "", err
-	}
-	target := filepath.Join(c.dir, key)
-
-	c.mu.Lock()
-	if _, err := os.Stat(target); err == nil {
-		now := time.Now()
-		_ = os.Chtimes(target, now, now)
-		c.mu.Unlock()
-		return target, nil
-	}
-	if dl, ok := c.inflight[key]; ok {
-		c.mu.Unlock()
-		select {
-		case <-dl.done:
-			return dl.path, dl.err
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-	dl := &inflightDownload{done: make(chan struct{})}
-	c.inflight[key] = dl
-	c.mu.Unlock()
-
-	path, err := c.download(target, fetch)
-
-	c.mu.Lock()
-	dl.path, dl.err = path, err
-	close(dl.done)
-	delete(c.inflight, key)
-	if err == nil {
-		c.evictLocked(target)
-	}
-	c.mu.Unlock()
-	return path, err
-}
-
-func (c *pdfCache) download(target string, fetch func() (*BookFile, error)) (string, error) {
-	f, err := fetch()
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-
-	tmp, err := os.CreateTemp(c.dir, ".dl-*.tmp")
-	if err != nil {
-		return "", err
-	}
-	tmpName := tmp.Name()
-	_, copyErr := io.Copy(tmp, f)
-	closeErr := tmp.Close()
-	if copyErr != nil {
-		os.Remove(tmpName)
-		return "", copyErr
-	}
-	if closeErr != nil {
-		os.Remove(tmpName)
-		return "", closeErr
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		os.Remove(tmpName)
-		return "", err
-	}
-	return target, nil
-}
-
-// RemoveBook は指定書籍 ID に対応するキャッシュ済み PDF を削除する。
-func (c *pdfCache) RemoveBook(bookID string) {
-	if _, err := uuid.Parse(bookID); err != nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entries, err := os.ReadDir(c.dir)
-	if err != nil {
-		return
-	}
-	prefix := bookID + "-"
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), prefix) && strings.HasSuffix(e.Name(), ".pdf") {
-			os.Remove(filepath.Join(c.dir, e.Name()))
-		}
-	}
-}
-
-func (c *pdfCache) evictLocked(keepPath string) {
-	entries, err := os.ReadDir(c.dir)
-	if err != nil {
-		return
-	}
-	type item struct {
-		path  string
-		size  int64
-		mtime time.Time
-	}
-	var items []item
-	var total int64
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".pdf") {
-			continue
-		}
-		fi, err := e.Info()
-		if err != nil {
-			continue
-		}
-		p := filepath.Join(c.dir, e.Name())
-		items = append(items, item{path: p, size: fi.Size(), mtime: fi.ModTime()})
-		total += fi.Size()
-	}
-	if total <= c.maxBytes {
-		return
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].mtime.Before(items[j].mtime) })
-	for _, it := range items {
-		if total <= c.maxBytes {
-			break
-		}
-		if it.path == keepPath {
-			continue
-		}
-		if os.Remove(it.path) == nil {
-			total -= it.size
-		}
-	}
+	return stem + meta.ImageExt(contentType, ext)
 }

@@ -73,31 +73,13 @@ func (m *Metadata) Normalize(filename string) {
 		m.Title = TitleFromFilename(filename)
 	}
 	seen := map[string]bool{}
-	authors := m.Authors[:0]
-	for _, a := range m.Authors {
-		a.Name = cleanSpace(a.Name)
-		a.SortName = cleanSpace(a.SortName)
-		if a.Name == "" || seen[a.Name] {
-			continue
+	m.Authors = normalizeAuthors(m.Authors, seen)
+	for i := range m.Authors {
+		if m.Authors[i].SortName == "" {
+			m.Authors[i].SortName = m.Authors[i].Name
 		}
-		seen[a.Name] = true
-		if a.SortName == "" {
-			a.SortName = a.Name
-		}
-		authors = append(authors, a)
 	}
-	m.Authors = authors
-	contributors := m.Contributors[:0]
-	for _, a := range m.Contributors {
-		a.Name = cleanSpace(a.Name)
-		a.SortName = cleanSpace(a.SortName)
-		if a.Name == "" || seen[a.Name] {
-			continue
-		}
-		seen[a.Name] = true
-		contributors = append(contributors, a)
-	}
-	m.Contributors = contributors
+	m.Contributors = normalizeAuthors(m.Contributors, seen)
 	seen = map[string]bool{}
 	tags := m.Tags[:0]
 	for _, t := range m.Tags {
@@ -117,6 +99,20 @@ func (m *Metadata) Normalize(filename string) {
 	m.Publisher = cleanSpace(m.Publisher)
 	m.Published = cleanSpace(m.Published)
 	m.Description = strings.TrimSpace(m.Description)
+}
+
+// normalizeAuthors は空白を整え、空の名前と seen にある名前を除く。残した名前は seen に加える。
+func normalizeAuthors(in []Author, seen map[string]bool) []Author {
+	out := in[:0]
+	for _, a := range in {
+		a.Name, a.SortName = cleanSpace(a.Name), cleanSpace(a.SortName)
+		if a.Name == "" || seen[a.Name] {
+			continue
+		}
+		seen[a.Name] = true
+		out = append(out, a)
+	}
+	return out
 }
 
 // SortKey はタイトル・著者の並べ替えキーを作る。

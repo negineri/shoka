@@ -39,26 +39,30 @@ type Store struct {
 // NewStore creates a Store.
 func NewStore(db *sql.DB) *Store { return &Store{db: db, now: time.Now} }
 
-const userCols = `id, oidc_sub, email, display_name, opds_username`
+const userCols = `u.id, u.oidc_sub, u.email, u.display_name, u.opds_username`
 
-func scanUser(row interface{ Scan(...any) error }) (*User, error) {
+// scanUser は userCols と、それに続く列 (extra) を読み取る。
+func scanUser(row *sql.Row, extra ...any) (*User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.OIDCSub, &u.Email, &u.DisplayName, &u.OPDSUsername)
+	err := row.Scan(append([]any{&u.ID, &u.OIDCSub, &u.Email, &u.DisplayName, &u.OPDSUsername}, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return &u, err
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
 }
 
 // GetUser はユーザーを ID で取得する。
 func (s *Store) GetUser(ctx context.Context, id int64) (*User, error) {
-	return scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE id = ?`, id))
+	return scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM users u WHERE u.id = ?`, id))
 }
 
 // UpsertUser は OIDC の subject でユーザーを作成または更新する。
 // 初回作成時に preferredUsername / email から OPDS 用ユーザー名を決める。
 func (s *Store) UpsertUser(ctx context.Context, sub, email, displayName, preferredUsername string) (*User, error) {
-	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE oidc_sub = ?`, sub))
+	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM users u WHERE u.oidc_sub = ?`, sub))
 	switch {
 	case err == nil:
 		if _, err := s.db.ExecContext(ctx, `UPDATE users SET email = ?, display_name = ? WHERE id = ?`, email, displayName, u.ID); err != nil {
@@ -203,15 +207,13 @@ func (s *Store) VerifyAppPassword(ctx context.Context, username, password string
 	if username == "" || password == "" {
 		return nil, ErrInvalidCredentials
 	}
-	var u User
 	var pwID int64
 	var last sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT u.id, u.oidc_sub, u.email, u.display_name, u.opds_username, p.id, p.last_used_at
+	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+`, p.id, p.last_used_at
 		FROM app_passwords p JOIN users u ON u.id = p.user_id
 		WHERE p.hash = ? AND p.revoked_at IS NULL AND u.opds_username = ?`,
-		hashPassword(password), strings.ToLower(strings.TrimSpace(username))).
-		Scan(&u.ID, &u.OIDCSub, &u.Email, &u.DisplayName, &u.OPDSUsername, &pwID, &last)
-	if errors.Is(err, sql.ErrNoRows) {
+		hashPassword(password), strings.ToLower(strings.TrimSpace(username))), &pwID, &last)
+	if errors.Is(err, ErrNotFound) {
 		return nil, ErrInvalidCredentials
 	}
 	if err != nil {
@@ -223,7 +225,7 @@ func (s *Store) VerifyAppPassword(ctx context.Context, username, password string
 		// 失敗しても認証自体は成功として扱う。
 		_, _ = s.db.ExecContext(ctx, `UPDATE app_passwords SET last_used_at = ? WHERE id = ?`, now, pwID)
 	}
-	return &u, nil
+	return u, nil
 }
 
 // Session はブラウザのログインセッション。
@@ -265,19 +267,14 @@ func (s *Store) GetSession(ctx context.Context, token string) (*Session, error) 
 	if token == "" {
 		return nil, ErrNotFound
 	}
-	var sess Session
-	var u User
-	err := s.db.QueryRowContext(ctx, `SELECT u.id, u.oidc_sub, u.email, u.display_name, u.opds_username, s.csrf_token
+	var csrf string
+	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+`, s.csrf_token
 		FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ?`,
-		sessionKey(token), s.now().Unix()).Scan(&u.ID, &u.OIDCSub, &u.Email, &u.DisplayName, &u.OPDSUsername, &sess.CSRF)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
+		sessionKey(token), s.now().Unix()), &csrf)
 	if err != nil {
 		return nil, err
 	}
-	sess.User = &u
-	return &sess, nil
+	return &Session{User: u, CSRF: csrf}, nil
 }
 
 // DeleteSession はセッションを削除する。

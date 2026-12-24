@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -159,9 +160,9 @@ func TestParseEPUBBroken(t *testing.T) {
 }
 
 func TestPDFMetadata(t *testing.T) {
-	m := pdfMetadata("Title:          My PDF\nAuthor:         A; B、C\nKeywords:       x, y\nCreationDate:   Tue Mar  5 10:00:00 2024 UTC\nPages:          10\n")
+	m, pages := parsePDFInfo("Title:          My PDF\nAuthor:         A; B、C\nKeywords:       x, y\nCreationDate:   Tue Mar  5 10:00:00 2024 UTC\nPages:          10\n")
 	m.Normalize("f.pdf")
-	if m.Title != "My PDF" || len(m.Authors) != 3 || len(m.Tags) != 2 || m.Published != "2024-03-05" {
+	if m.Title != "My PDF" || len(m.Authors) != 3 || len(m.Tags) != 2 || pages != 10 || m.Published != "2024-03-05" {
 		t.Errorf("unexpected: %+v", m)
 	}
 }
@@ -259,7 +260,7 @@ func TestParseEPUBFixedLayoutPages(t *testing.T) {
 			t.Errorf("page[%d] = %+v, want %+v", i, b.Pages[i], w)
 		}
 	}
-	got1, err := ExtractEPUBPage(r, r.Size(), b.Pages[1].EntryPath)
+	got1, err := extractEPUBPage(r, r.Size(), b.Pages[1].EntryPath)
 	if err != nil || !bytes.Equal(got1, testJXLBytes) {
 		t.Errorf("ExtractEPUBPage(1) err=%v len=%d", err, len(got1))
 	}
@@ -732,7 +733,7 @@ func TestEPUBEntryTooLargeAndRenderErrorPage(t *testing.T) {
 	r := buildEPUB(t, map[string][]byte{
 		"OEBPS/images/big.jpg": bigImg,
 	})
-	_, err := ExtractEPUBPage(r, r.Size(), "OEBPS/images/big.jpg")
+	_, err := extractEPUBPage(r, r.Size(), "OEBPS/images/big.jpg")
 	if !errors.Is(err, ErrEntryTooLarge) {
 		t.Fatalf("ExtractEPUBPage err = %v, want ErrEntryTooLarge", err)
 	}
@@ -801,4 +802,13 @@ func TestFitLongSide(t *testing.T) {
 			t.Errorf("fitLongSide(%d,%d,%d) = %d,%d want %d,%d", tc.w, tc.h, tc.max, w, h, tc.ww, tc.wh)
 		}
 	}
+}
+
+// extractEPUBPage は 1 エントリだけを読み出す。
+func extractEPUBPage(r io.ReaderAt, size int64, entryPath string) ([]byte, error) {
+	entries, err := OpenEPUBEntries(r, size)
+	if err != nil {
+		return nil, err
+	}
+	return entries.Read(entryPath)
 }

@@ -1078,3 +1078,90 @@ func TestListBooksReadStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestFlightGroupSharesResult(t *testing.T) {
+	var g flightGroup[int]
+	miss := func() (int, bool) { return 0, false }
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	produce := func() (int, error) {
+		calls.Add(1)
+		close(started)
+		<-release
+		return 42, nil
+	}
+	results := make(chan int, 2)
+	do := func() {
+		v, err := g.do(context.Background(), "k", miss, produce)
+		if err != nil {
+			t.Error(err)
+		}
+		results <- v
+	}
+	go do()
+	<-started
+
+	// 待っている側の ctx が終わったら、生成の完了を待たずに戻る。
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := g.do(ctx, "k", miss, produce); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled waiter: err = %v", err)
+	}
+
+	go do()
+	time.Sleep(20 * time.Millisecond) // 2 つ目の要求を待機に入らせる
+	close(release)
+	if a, b := <-results, <-results; a != 42 || b != 42 {
+		t.Errorf("results = %d, %d, want 42", a, b)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("produce called %d times, want 1", got)
+	}
+}
+
+func TestFlightGroupPanic(t *testing.T) {
+	var g flightGroup[int]
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	miss := func() (int, bool) { return 0, false }
+	started, release := make(chan struct{}), make(chan struct{})
+	recovered := make(chan any, 1)
+	go func() {
+		defer func() { recovered <- recover() }()
+		g.do(ctx, "k", miss, func() (int, error) {
+			close(started)
+			<-release
+			panic("boom")
+		})
+	}()
+	<-started
+
+	// 待っている側にはゼロ値ではなくエラーが返る。
+	waiter := make(chan error, 1)
+	waiting := make(chan struct{})
+	go func() {
+		_, err := g.do(ctx, "k", func() (int, bool) { close(waiting); return 0, false },
+			func() (int, error) { return 0, errors.New("must not be called") })
+		waiter <- err
+	}()
+	<-waiting
+	// cached と待機の判定は同じロック内なので、ロックを取得できた時点で待機側の判定は終わっている。
+	g.mu.Lock()
+	inflight := len(g.calls)
+	g.mu.Unlock()
+	if inflight != 1 {
+		t.Errorf("inflight = %d, want 1", inflight)
+	}
+	close(release)
+	if err := <-waiter; !errors.Is(err, errFlightPanicked) {
+		t.Errorf("waiter err = %v, want errFlightPanicked", err)
+	}
+	if r := <-recovered; r != "boom" {
+		t.Errorf("recovered = %v, want boom", r)
+	}
+
+	// 同じキーで再試行できる。
+	if v, err := g.do(ctx, "k", miss, func() (int, error) { return 7, nil }); v != 7 || err != nil {
+		t.Errorf("retry = %d, %v", v, err)
+	}
+}

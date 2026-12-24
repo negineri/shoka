@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/negineri/shoka/internal/cors"
 )
 
 const testOrigin = "https://reader.example.com"
@@ -26,7 +28,7 @@ func (fx *fixture) do(t *testing.T, method, user, p string, hdr ...string) *http
 }
 
 func TestCORSPreflight(t *testing.T) {
-	fx := setupWithCORS(t, &CORS{Origins: []string{testOrigin}})
+	fx := setupWithCORS(t, &cors.Policy{Origins: []string{testOrigin}})
 
 	for _, p := range []string{"/opds", "/opds/", "/opds/all", "/opds/books/" + fx.books["alice"] + "/file"} {
 		res := fx.do(t, "OPTIONS", "", p, "Origin", testOrigin,
@@ -68,7 +70,7 @@ func TestCORSPreflight(t *testing.T) {
 }
 
 func TestCORSActualRequests(t *testing.T) {
-	fx := setupWithCORS(t, &CORS{Origins: []string{testOrigin}})
+	fx := setupWithCORS(t, &cors.Policy{Origins: []string{testOrigin}})
 
 	res := fx.get(t, "alice", "/opds", "Origin", testOrigin)
 	if res.StatusCode != 200 || res.Header.Get("Access-Control-Allow-Origin") != testOrigin {

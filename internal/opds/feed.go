@@ -11,7 +11,6 @@ const (
 	TypeNavigation  = "application/atom+xml;profile=opds-catalog;kind=navigation"
 	TypeAcquisition = "application/atom+xml;profile=opds-catalog;kind=acquisition"
 	TypeOpenSearch  = "application/opensearchdescription+xml"
-	TypeAtomEntry   = "application/atom+xml;type=entry;profile=opds-catalog"
 )
 
 // Link relations.
