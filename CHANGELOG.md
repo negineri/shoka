@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.2](https://github.com/negineri/shoka/compare/v0.12.1...v0.12.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **library:** release cache flights when the producer panics ([ac254da](https://github.com/negineri/shoka/commit/ac254da9b6a8ad5a024c285140f76ec3d630be7c))
+
 ## [0.12.1](https://github.com/negineri/shoka/compare/v0.12.0...v0.12.1) (2026-12-24)
 
 
