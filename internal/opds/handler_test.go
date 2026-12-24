@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/negineri/shoka/internal/auth"
+	"github.com/negineri/shoka/internal/cors"
 	"github.com/negineri/shoka/internal/crypto"
 	"github.com/negineri/shoka/internal/db"
 	"github.com/negineri/shoka/internal/library"
@@ -58,7 +59,7 @@ func setup(t *testing.T) *fixture {
 	return setupWithCORS(t, nil)
 }
 
-func setupWithCORS(t *testing.T, cors *CORS) *fixture {
+func setupWithCORS(t *testing.T, policy *cors.Policy) *fixture {
 	t.Helper()
 	ctx := context.Background()
 	d, err := db.Open(ctx, ":memory:")
@@ -93,7 +94,7 @@ func setupWithCORS(t *testing.T, cors *CORS) *fixture {
 	ba := &auth.BasicAuth{Store: as, Limiter: auth.NewRateLimiter(100, 0), Realm: "OPDS"}
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	h := &Handler{Lib: lib, BaseURL: srv.URL, Title: "Test", Logger: slog.New(slog.DiscardHandler), CORS: cors}
+	h := &Handler{Lib: lib, BaseURL: srv.URL, Title: "Test", Logger: slog.New(slog.DiscardHandler), CORS: policy}
 	h.Register(mux, ba.Wrap)
 	fx.srv = srv
 	return fx

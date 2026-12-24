@@ -1078,3 +1078,43 @@ func TestListBooksReadStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestFlightGroupSharesResult(t *testing.T) {
+	var g flightGroup[int]
+	miss := func() (int, bool) { return 0, false }
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	produce := func() (int, error) {
+		calls.Add(1)
+		close(started)
+		<-release
+		return 42, nil
+	}
+	results := make(chan int, 2)
+	do := func() {
+		v, err := g.do(context.Background(), "k", miss, produce)
+		if err != nil {
+			t.Error(err)
+		}
+		results <- v
+	}
+	go do()
+	<-started
+
+	// 待っている側の ctx が終わったら、生成の完了を待たずに戻る。
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := g.do(ctx, "k", miss, produce); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled waiter: err = %v", err)
+	}
+
+	go do()
+	time.Sleep(20 * time.Millisecond) // 2 つ目の要求を待機に入らせる
+	close(release)
+	if a, b := <-results, <-results; a != 42 || b != 42 {
+		t.Errorf("results = %d, %d, want 42", a, b)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("produce called %d times, want 1", got)
+	}
+}

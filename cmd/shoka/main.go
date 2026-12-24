@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/negineri/shoka/internal/auth"
 	"github.com/negineri/shoka/internal/config"
+	"github.com/negineri/shoka/internal/cors"
 	"github.com/negineri/shoka/internal/crypto"
 	"github.com/negineri/shoka/internal/db"
 	"github.com/negineri/shoka/internal/device"
@@ -48,11 +50,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	var level slog.Level
-	if err := level.UnmarshalText([]byte(cfg.LogLevel)); err != nil {
-		return fmt.Errorf("LOG_LEVEL: %w", err)
+	logger, err := newLogger(cfg.LogLevel)
+	if err != nil {
+		return err
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	slog.SetDefault(logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -90,6 +91,51 @@ func run() error {
 	// DB を閉じる前に先読みジョブを止める (defer は逆順に実行される)。
 	defer lib.Close()
 
+	handler, err := newHandler(cfg, database, authStore, lib, box, logger)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// 大きなファイルのダウンロードがあるため WriteTimeout は設定しない。
+	}
+
+	go lib.Run(ctx, cfg.ScanInterval)
+	go purgeSessions(ctx, authStore, logger)
+
+	errc := make(chan error, 1)
+	go func() {
+		logger.Info("listening", "version", version, "addr", cfg.ListenAddr, "base_url", cfg.BaseURL.String())
+		errc <- srv.ListenAndServe()
+	}()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+	case <-ctx.Done():
+		logger.Info("shutting down")
+		sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return srv.Shutdown(sctx)
+	}
+	return nil
+}
+
+func newLogger(levelName string) (*slog.Logger, error) {
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(levelName)); err != nil {
+		return nil, fmt.Errorf("LOG_LEVEL: %w", err)
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})), nil
+}
+
+// newHandler は管理画面・OPDS カタログ・端末接続 API を組み立てる。
+func newHandler(cfg *config.Config, database *sql.DB, authStore *auth.Store, lib *library.Service,
+	box *crypto.Box, logger *slog.Logger) (http.Handler, error) {
 	sessions := &auth.Sessions{Store: authStore, Secure: cfg.SecureCookies(), TTL: cfg.SessionTTL}
 	oidcHandler := &auth.OIDC{
 		Config: auth.OIDCConfig{
@@ -123,60 +169,35 @@ func run() error {
 		}
 		_, _ = w.Write([]byte("ok"))
 	})
-	cors := &opds.CORS{Origins: cfg.CORSAllowedOrigins}
+	corsPolicy := &cors.Policy{Origins: cfg.CORSAllowedOrigins}
 	(&opds.Handler{Lib: lib, BaseURL: cfg.BaseURL.String(), Title: "Shoka", Logger: logger,
-		CORS: cors}).Register(mux, basic.Wrap)
+		CORS: corsPolicy}).Register(mux, basic.Wrap)
 	devices := device.NewStore()
 	(&device.API{Store: devices, BaseURL: cfg.BaseURL.String(), Limiter: auth.NewRateLimiter(30, 10*time.Minute),
-		TrustProxy: cfg.TrustProxyHeaders, Logger: logger, CORS: cors}).Register(mux)
+		TrustProxy: cfg.TrustProxyHeaders, Logger: logger, CORS: corsPolicy}).Register(mux)
 	webHandler := &web.Handler{Auth: authStore, Lib: lib, Sessions: sessions, OIDC: oidcHandler,
 		BaseURL: cfg.BaseURL.String(), Logger: logger,
 		Devices: devices, DeviceLimiter: auth.NewRateLimiter(10, 10*time.Minute)}
 	if err := webHandler.Register(mux); err != nil {
-		return err
+		return nil, err
 	}
+	return web.SecurityHeaders(accessLog(logger, mux)), nil
+}
 
-	srv := &http.Server{
-		Addr:              cfg.ListenAddr,
-		Handler:           web.SecurityHeaders(accessLog(logger, mux)),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		// 大きなファイルのダウンロードがあるため WriteTimeout は設定しない。
-	}
-
-	go lib.Run(ctx, cfg.ScanInterval)
-	go func() {
-		t := time.NewTicker(time.Hour)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				if err := authStore.PurgeExpiredSessions(ctx); err != nil {
-					logger.Warn("purge sessions", "err", err)
-				}
+// purgeSessions は ctx が終わるまで期限切れのセッションを定期的に削除する。
+func purgeSessions(ctx context.Context, store *auth.Store, logger *slog.Logger) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := store.PurgeExpiredSessions(ctx); err != nil {
+				logger.Warn("purge sessions", "err", err)
 			}
 		}
-	}()
-
-	errc := make(chan error, 1)
-	go func() {
-		logger.Info("listening", "version", version, "addr", cfg.ListenAddr, "base_url", cfg.BaseURL.String())
-		errc <- srv.ListenAndServe()
-	}()
-	select {
-	case err := <-errc:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
-	case <-ctx.Done():
-		logger.Info("shutting down")
-		sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		return srv.Shutdown(sctx)
 	}
-	return nil
 }
 
 type statusRecorder struct {

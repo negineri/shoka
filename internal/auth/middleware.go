@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -55,58 +54,6 @@ func ClientIP(r *http.Request, trustProxy bool) string {
 		return r.RemoteAddr
 	}
 	return host
-}
-
-// RateLimiter は IP 毎の認証失敗回数を数え、閾値を超えたら一定時間拒否する。
-type RateLimiter struct {
-	Max    int
-	Window time.Duration
-
-	mu       sync.Mutex
-	failures map[string][]time.Time
-	now      func() time.Time
-}
-
-// NewRateLimiter creates a RateLimiter.
-func NewRateLimiter(max int, window time.Duration) *RateLimiter {
-	return &RateLimiter{Max: max, Window: window, failures: map[string][]time.Time{}, now: time.Now}
-}
-
-func (l *RateLimiter) prune(key string) []time.Time {
-	cutoff := l.now().Add(-l.Window)
-	fs := l.failures[key]
-	i := 0
-	for i < len(fs) && fs[i].Before(cutoff) {
-		i++
-	}
-	fs = fs[i:]
-	if len(fs) == 0 {
-		delete(l.failures, key)
-	} else {
-		l.failures[key] = fs
-	}
-	return fs
-}
-
-// Blocked は key が拒否対象かを返す。
-func (l *RateLimiter) Blocked(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.prune(key)) >= l.Max
-}
-
-// Fail は失敗を記録する。
-func (l *RateLimiter) Fail(key string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.prune(key)
-	l.failures[key] = append(l.failures[key], l.now())
-	// メモリが際限なく増えないよう、たまに全体を掃除する。
-	if len(l.failures) > 10000 {
-		for k := range l.failures {
-			l.prune(k)
-		}
-	}
 }
 
 // BasicAuth は OPDS 用の Basic 認証ミドルウェア。
@@ -161,16 +108,20 @@ type Sessions struct {
 }
 
 // SetCookie はセッション Cookie を設定する。
-// Secure は BASE_URL が https の場合に付与する (ローカル開発の http を許容するため)。
 func (s *Sessions) SetCookie(w http.ResponseWriter, token string) {
-	http.SetCookie(w, &http.Cookie{Name: SessionCookieName, Value: token, Path: "/", HttpOnly: true, //nolint:gosec // Secure は BASE_URL の scheme に従う
-		Secure: s.Secure, SameSite: http.SameSiteLaxMode, MaxAge: int(s.TTL.Seconds())})
+	http.SetCookie(w, s.cookie(SessionCookieName, token, "/", int(s.TTL.Seconds())))
 }
 
 // ClearCookie はセッション Cookie を削除する。
 func (s *Sessions) ClearCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: SessionCookieName, Value: "", Path: "/", HttpOnly: true, //nolint:gosec // Secure は BASE_URL の scheme に従う
-		Secure: s.Secure, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	http.SetCookie(w, s.cookie(SessionCookieName, "", "/", -1))
+}
+
+// cookie は共通の属性を付けた Cookie を作る。maxAge が負なら削除を表す。
+// Secure は BASE_URL が https の場合に付与する (ローカル開発の http を許容するため)。
+func (s *Sessions) cookie(name, value, path string, maxAge int) *http.Cookie {
+	return &http.Cookie{Name: name, Value: value, Path: path, MaxAge: maxAge, //nolint:gosec // Secure は BASE_URL の scheme に従う
+		HttpOnly: true, Secure: s.Secure, SameSite: http.SameSiteLaxMode}
 }
 
 // Require はログイン済みでなければ /login へリダイレクトし、POST 等では CSRF トークンを検証する。

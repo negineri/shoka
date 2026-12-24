@@ -44,7 +44,12 @@ type OIDC struct {
 	provider *oidc.Provider
 }
 
-const flowCookieName = "shoka_oidc_flow"
+const (
+	flowCookieName = "shoka_oidc_flow"
+	flowCookiePath = "/auth/"
+	// flowTTL は IdP でのログインを待つ時間。
+	flowTTL = 10 * time.Minute
+)
 
 type flowState struct {
 	State    string    `json:"s"`
@@ -96,15 +101,14 @@ func (o *OIDC) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := flowState{State: randomString(), Nonce: randomString(), Verifier: oauth2.GenerateVerifier(),
-		Expires: time.Now().Add(10 * time.Minute), Next: SafeNext(r.URL.Query().Get("next"))}
+		Expires: time.Now().Add(flowTTL), Next: SafeNext(r.URL.Query().Get("next"))}
 	raw, _ := json.Marshal(st)
 	sealed, err := o.Box.Seal(raw, []byte(flowCookieName))
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: flowCookieName, Value: base64.RawURLEncoding.EncodeToString(sealed), //nolint:gosec // Secure は BASE_URL の scheme に従う
-		Path: "/auth/", HttpOnly: true, Secure: o.Sessions.Secure, SameSite: http.SameSiteLaxMode, MaxAge: 600})
+	http.SetCookie(w, o.Sessions.cookie(flowCookieName, base64.RawURLEncoding.EncodeToString(sealed), flowCookiePath, int(flowTTL.Seconds())))
 	http.Redirect(w, r, oc.AuthCodeURL(st.State, oidc.Nonce(st.Nonce), oauth2.S256ChallengeOption(st.Verifier)), http.StatusFound)
 }
 
@@ -181,97 +185,113 @@ func (c OIDCConfig) Allowed(cl Claims) bool {
 	return false
 }
 
+// loginError はログインの失敗。msg は利用者に見せ、err はログにだけ残す。
+type loginError struct {
+	status int
+	msg    string
+	err    error
+}
+
 // Callback は認可コードを交換し、ID トークンを検証してセッションを開始する。
 func (o *OIDC) Callback(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	fail := func(status int, msg string, err error) {
-		o.Logger.Warn("oidc callback failed", "reason", msg, "err", err)
-		http.Error(w, msg, status)
-	}
-	http.SetCookie(w, &http.Cookie{Name: flowCookieName, Path: "/auth/", MaxAge: -1, HttpOnly: true, //nolint:gosec // Secure は BASE_URL の scheme に従う
-		Secure: o.Sessions.Secure, SameSite: http.SameSiteLaxMode})
-
-	if e := r.URL.Query().Get("error"); e != "" {
-		fail(http.StatusUnauthorized, "login was cancelled or denied", errors.New(e))
+	// 認可フローの状態は 1 回限り。成否にかかわらず消す。
+	http.SetCookie(w, o.Sessions.cookie(flowCookieName, "", flowCookiePath, -1))
+	u, next, lerr := o.finishLogin(w, r)
+	if lerr != nil {
+		o.Logger.Warn("oidc callback failed", "reason", lerr.msg, "err", lerr.err)
+		http.Error(w, lerr.msg, lerr.status)
 		return
+	}
+	o.Logger.Info("login", "user", u.ID, "username", u.OPDSUsername)
+	http.Redirect(w, r, SafeNext(next), http.StatusFound)
+}
+
+// finishLogin は認証結果を検証して利用者を登録し、セッション Cookie を設定する。戻り値はユーザーとログイン後に戻るパス。
+func (o *OIDC) finishLogin(w http.ResponseWriter, r *http.Request) (*User, string, *loginError) {
+	ctx := r.Context()
+	if e := r.URL.Query().Get("error"); e != "" {
+		return nil, "", &loginError{http.StatusUnauthorized, "login was cancelled or denied", errors.New(e)}
 	}
 	st, err := o.readFlow(r)
 	if err != nil {
-		fail(http.StatusBadRequest, "login session expired; please try again", err)
-		return
+		return nil, "", &loginError{http.StatusBadRequest, "login session expired; please try again", err}
 	}
 	if subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("state")), []byte(st.State)) != 1 {
-		fail(http.StatusBadRequest, "invalid state", nil)
-		return
+		return nil, "", &loginError{http.StatusBadRequest, "invalid state", nil}
 	}
+	cl, lerr := o.fetchClaims(ctx, r.URL.Query().Get("code"), st)
+	if lerr != nil {
+		return nil, "", lerr
+	}
+	if !o.Config.Allowed(cl) {
+		return nil, "", &loginError{http.StatusForbidden, "you are not allowed to use this server",
+			fmt.Errorf("sub=%s email=%s", cl.Subject, cl.Email)}
+	}
+	u, err := o.Store.UpsertUser(ctx, cl.Subject, cl.Email, cl.Name, cl.PreferredUsername)
+	if err != nil {
+		return nil, "", &loginError{http.StatusInternalServerError, "internal error", err}
+	}
+	token, err := o.Store.CreateSession(ctx, u.ID, o.Sessions.TTL)
+	if err != nil {
+		return nil, "", &loginError{http.StatusInternalServerError, "internal error", err}
+	}
+	o.Sessions.SetCookie(w, token)
+	return u, st.Next, nil
+}
+
+// fetchClaims は認可コードを ID トークンに交換し、署名と nonce を検証してクレームを返す。
+func (o *OIDC) fetchClaims(ctx context.Context, code string, st *flowState) (Claims, *loginError) {
 	provider, oc, err := o.init(ctx)
 	if err != nil {
-		fail(http.StatusBadGateway, "identity provider is unavailable", err)
-		return
+		return Claims{}, &loginError{http.StatusBadGateway, "identity provider is unavailable", err}
 	}
-	tok, err := oc.Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(st.Verifier))
+	tok, err := oc.Exchange(ctx, code, oauth2.VerifierOption(st.Verifier))
 	if err != nil {
-		fail(http.StatusUnauthorized, "failed to exchange authorization code", err)
-		return
+		return Claims{}, &loginError{http.StatusUnauthorized, "failed to exchange authorization code", err}
 	}
 	rawID, ok := tok.Extra("id_token").(string)
 	if !ok {
-		fail(http.StatusUnauthorized, "id_token missing", nil)
-		return
+		return Claims{}, &loginError{http.StatusUnauthorized, "id_token missing", nil}
 	}
 	idt, err := provider.Verifier(&oidc.Config{ClientID: o.Config.ClientID}).Verify(ctx, rawID)
 	if err != nil {
-		fail(http.StatusUnauthorized, "invalid id_token", err)
-		return
+		return Claims{}, &loginError{http.StatusUnauthorized, "invalid id_token", err}
 	}
 	if subtle.ConstantTimeCompare([]byte(idt.Nonce), []byte(st.Nonce)) != 1 {
-		fail(http.StatusUnauthorized, "invalid nonce", nil)
-		return
+		return Claims{}, &loginError{http.StatusUnauthorized, "invalid nonce", nil}
 	}
 	var raw map[string]any
 	if err := idt.Claims(&raw); err != nil {
-		fail(http.StatusUnauthorized, "invalid claims", err)
-		return
+		return Claims{}, &loginError{http.StatusUnauthorized, "invalid claims", err}
 	}
 	cl := parseClaims(raw, o.Config.GroupsClaim)
+	cl.Subject = idt.Subject
 	// ID トークンにメールアドレスやグループが無い IdP 向けに UserInfo で補完する。
 	if cl.Email == "" || (len(o.Config.AllowedGroups) > 0 && len(cl.Groups) == 0) {
 		if ui, err := provider.UserInfo(ctx, oauth2.StaticTokenSource(tok)); err == nil && ui.Subject == cl.Subject {
 			var uraw map[string]any
 			if ui.Claims(&uraw) == nil {
-				ucl := parseClaims(uraw, o.Config.GroupsClaim)
-				if cl.Email == "" {
-					cl.Email, cl.EmailVerified = ucl.Email, ucl.EmailVerified
-				}
-				if len(cl.Groups) == 0 {
-					cl.Groups = ucl.Groups
-				}
-				if cl.PreferredUsername == "" {
-					cl.PreferredUsername = ucl.PreferredUsername
-				}
-				if cl.Name == "" {
-					cl.Name = ucl.Name
-				}
+				cl.fillFrom(parseClaims(uraw, o.Config.GroupsClaim))
 			}
 		}
 	}
-	if !o.Config.Allowed(cl) {
-		fail(http.StatusForbidden, "you are not allowed to use this server", fmt.Errorf("sub=%s email=%s", cl.Subject, cl.Email))
-		return
+	return cl, nil
+}
+
+// fillFrom は空の項目を other の値で補う。メールアドレスと検証状態は必ず組で扱う。
+func (c *Claims) fillFrom(other Claims) {
+	if c.Email == "" {
+		c.Email, c.EmailVerified = other.Email, other.EmailVerified
 	}
-	u, err := o.Store.UpsertUser(ctx, idt.Subject, cl.Email, cl.Name, cl.PreferredUsername)
-	if err != nil {
-		fail(http.StatusInternalServerError, "internal error", err)
-		return
+	if len(c.Groups) == 0 {
+		c.Groups = other.Groups
 	}
-	token, err := o.Store.CreateSession(ctx, u.ID, o.Sessions.TTL)
-	if err != nil {
-		fail(http.StatusInternalServerError, "internal error", err)
-		return
+	if c.PreferredUsername == "" {
+		c.PreferredUsername = other.PreferredUsername
 	}
-	o.Sessions.SetCookie(w, token)
-	o.Logger.Info("login", "user", u.ID, "username", u.OPDSUsername)
-	http.Redirect(w, r, SafeNext(st.Next), http.StatusFound)
+	if c.Name == "" {
+		c.Name = other.Name
+	}
 }
 
 // Logout はセッションを破棄する (POST、CSRF 検証済みであること)。
