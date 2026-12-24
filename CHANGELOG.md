@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/negineri/shoka/compare/v0.12.0...v0.12.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **opds:** use file mtime for entry updated timestamp ([#50](https://github.com/negineri/shoka/issues/50)) ([117cf97](https://github.com/negineri/shoka/commit/117cf97b1e3fa2f3c8f4e1eb58b8f628c2407031))
+
 ## [0.12.0](https://github.com/negineri/shoka/compare/v0.11.0...v0.12.0) (2026-12-22)
 
 
