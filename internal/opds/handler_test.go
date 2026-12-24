@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/negineri/shoka/internal/auth"
 	"github.com/negineri/shoka/internal/crypto"
@@ -932,5 +933,32 @@ func TestReadingAndUnreadNavigation(t *testing.T) {
 	}
 	if got := titles("/opds/reading"); !slices.Equal(got, []string{"Manga 2"}) {
 		t.Errorf("after reading Manga 2 p0, reading = %v", got)
+	}
+}
+
+func TestBookEntryUpdatedUsesMTime(t *testing.T) {
+	h := &Handler{BaseURL: "https://example.com"}
+	mtime := time.Date(2024, 5, 10, 12, 34, 56, 0, time.UTC)
+	scanned := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	e := h.bookEntry(&library.Book{
+		ID:        "id-1",
+		Title:     "Book",
+		MTime:     mtime,
+		UpdatedAt: scanned,
+	}, pseOpts{})
+	if e.Updated != "2024-05-10T12:34:56Z" {
+		t.Errorf("Updated = %q, want %q", e.Updated, "2024-05-10T12:34:56Z")
+	}
+
+	// mtime が 0 の場合 (マイグレーションで再スキャン待ちになった場合など) は UpdatedAt にフォールバックする。
+	fallback := h.bookEntry(&library.Book{
+		ID:        "id-2",
+		Title:     "Book 2",
+		MTime:     time.Unix(0, 0),
+		UpdatedAt: scanned,
+	}, pseOpts{})
+	if fallback.Updated != "2026-01-02T03:04:05Z" {
+		t.Errorf("fallback Updated = %q, want %q", fallback.Updated, "2026-01-02T03:04:05Z")
 	}
 }
