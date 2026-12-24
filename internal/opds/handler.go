@@ -459,10 +459,14 @@ func (h *Handler) bookList(w http.ResponseWriter, r *http.Request, id, title str
 
 func (h *Handler) bookEntry(b *library.Book, pse pseOpts) Entry {
 	pf := pse.path
+	updated := b.MTime
+	if updated.Unix() <= 0 {
+		updated = b.UpdatedAt
+	}
 	e := Entry{
 		ID:        "urn:uuid:" + b.ID,
 		Title:     b.Title,
-		Updated:   b.UpdatedAt.UTC().Format(time.RFC3339),
+		Updated:   updated.UTC().Format(time.RFC3339),
 		Language:  b.Language,
 		Publisher: b.Publisher,
 		Issued:    b.Published,
