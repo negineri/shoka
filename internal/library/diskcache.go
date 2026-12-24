@@ -17,6 +17,9 @@ import (
 	"github.com/google/uuid"
 )
 
+// errFlightPanicked は、待っていた生成処理が panic で終わったことを示す。
+var errFlightPanicked = errors.New("cache producer panicked")
+
 // flightGroup は同一キーの生成処理が同時に要求されたとき、1 回の実行結果を共有する。ゼロ値で使える。
 type flightGroup[T any] struct {
 	mu    sync.Mutex
@@ -55,12 +58,15 @@ func (g *flightGroup[T]) do(ctx context.Context, key string, cached func() (T, b
 	g.calls[key] = f
 	g.mu.Unlock()
 
+	// produce が panic しても登録を残さず、待っている側にはエラーを返す (panic 自体は呼び出し元へ伝わる)。
+	f.err = errFlightPanicked
+	defer func() {
+		g.mu.Lock()
+		delete(g.calls, key)
+		g.mu.Unlock()
+		close(f.done)
+	}()
 	f.val, f.err = produce()
-
-	g.mu.Lock()
-	delete(g.calls, key)
-	g.mu.Unlock()
-	close(f.done)
 	return f.val, f.err
 }
 
